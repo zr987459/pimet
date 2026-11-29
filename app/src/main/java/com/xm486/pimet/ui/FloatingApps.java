@@ -9996,7 +9996,7 @@ public final class FloatingApps {
     // ---- 悬浮球功能
 
     private final java.util.concurrent.ConcurrentHashMap<String, String> remoteTransSessions = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Set<String> remoteTransAnnounceTabs = Collections.synchronizedSet(new HashSet<>());
+    private final Set<String> remoteTransAnnounceTabs = Collections.synchronizedSet(new java.util.HashSet<>());
     private long lastRemoteTransErrToastAt = 0L;
     private String lastRemoteTransErrToast = "";
 
@@ -10048,8 +10048,8 @@ public final class FloatingApps {
 
         ThemeManager.ThemePalette p = ThemeManager.getEffectivePalette(ctx);
         String mode = com.xm486.pimet.PiMetConfig.getTransDisplayMode(ctx);
-        int batchMax = com.xm486.pimet.PiMetConfig.getTransBatchMax(ctx);
-        int charMax = com.xm486.pimet.PiMetConfig.getTransCharMax(ctx);
+        int batchMax = com.xm486.pimet.translation.TranslationScript.batchMax(ctx);
+        int charMax = com.xm486.pimet.translation.TranslationScript.charMax(ctx);
         workerPool.setTabTranslated(tabId, true);
         MAIN.post(this::refreshBall);
 
