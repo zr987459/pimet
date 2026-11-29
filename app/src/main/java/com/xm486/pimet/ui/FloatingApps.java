@@ -28,7 +28,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -69,6 +71,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.RequiresApi;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebMessageCompat;
@@ -164,6 +171,20 @@ public final class FloatingApps {
     private final LinearLayout urlPill;
     private final TextView siteIcon;
     private final TextView homeBtn, extBtn, tabCountBtn, menuBtn;
+    // CookieBox 原生双栏 UI（toolbarPosition == "dual"）
+    private final LinearLayout dualTopBar;
+    private final LinearLayout dualAddressCard;
+    private final FrameLayout dualLockChip;
+    private final ImageView dualLockIcon;
+    private final LinearLayout dualUrlSlot;
+    private final ImageView dualClearBtn;
+    private final ImageView dualRefreshBtn;
+    private final FrameLayout dualBottomWrap;
+    private final LinearLayout dualBottomDock;
+    private final FrameLayout dualBackBtnWrap, dualForwardBtnWrap, dualTabsBtnWrap, dualMenuBtnWrap;
+    private final ImageView dualBackIcon, dualForwardIcon, dualTabsIcon, dualMenuIcon;
+    private final TextView dualTabBadge;
+    private final TextView dualPiBtn;
     private final ProgressBar progress;
     private final LinearLayout piBanner;
     private final TextView piBannerText, piBannerView, piBannerStop;
@@ -388,11 +409,15 @@ public final class FloatingApps {
         host = a;
         minimized = false;
         vctx.setBaseContext(a);
+        WindowCompat.setDecorFitsSystemWindows(a.getWindow(), false);
         if (root.getParent() instanceof ViewGroup) ((ViewGroup) root.getParent()).removeView(root);
         container.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         applyConfig();
+        container.setBackgroundColor(fullscreen ? pageColor : cBar);
         applyVisibility();
         if (fullscreen) applyImmersive(true);
+        ViewCompat.requestApplyInsets(container);
+        ViewCompat.requestApplyInsets(root);
     }
 
     private void detachHost(Activity a) {
@@ -404,6 +429,7 @@ public final class FloatingApps {
         closeSwitcher();
         collapseBall();
         if (root.getParent() instanceof ViewGroup) ((ViewGroup) root.getParent()).removeView(root);
+        root.setPadding(0, 0, 0, 0);
         host = null;
         vctx.setBaseContext(ctx);
         applyVisibility();
@@ -482,6 +508,17 @@ public final class FloatingApps {
         loadUiCfg();
 
         root = new FrameLayout(vctx);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            if (customView != null) {
+                v.setPadding(0, 0, 0, 0);
+                return WindowInsetsCompat.CONSUMED;
+            }
+            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            int bottom = Math.max(sys.bottom, ime.bottom);
+            v.setPadding(sys.left, sys.top, sys.right, bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
         column = new LinearLayout(vctx);
         column.setOrientation(LinearLayout.VERTICAL);
         root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -538,6 +575,12 @@ public final class FloatingApps {
             } else {
                 showUrl(active, currentUrl());
             }
+            syncDualClearBtn();
+        });
+        urlField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { syncDualClearBtn(); }
         });
         urlField.setOnEditorActionListener((v, actionId, ev) -> {
             boolean go = actionId == EditorInfo.IME_ACTION_GO
@@ -582,6 +625,61 @@ public final class FloatingApps {
         menuBtn.setOnClickListener(this::showUiMenu);
         bar.addView(menuBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
         column.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- CookieBox 原生双栏顶栏：10dp 侧边距 + 4dp 上下边距 + 40dp 高度 20dp 圆角药丸
+        dualTopBar = new LinearLayout(vctx) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent e) {
+                try { barGestures.onTouchEvent(e); } catch (Throwable ignored) {}
+                return super.dispatchTouchEvent(e);
+            }
+        };
+        dualTopBar.setOrientation(LinearLayout.HORIZONTAL);
+        dualTopBar.setGravity(Gravity.CENTER_VERTICAL);
+        dualTopBar.setPadding(dp(10), dp(4), dp(10), dp(4));
+
+        dualAddressCard = new LinearLayout(vctx);
+        dualAddressCard.setOrientation(LinearLayout.HORIZONTAL);
+        dualAddressCard.setGravity(Gravity.CENTER_VERTICAL);
+        dualAddressCard.setPadding(dp(5), 0, dp(4), 0);
+        dualAddressCard.setElevation(dp(1));
+
+        dualLockChip = new FrameLayout(vctx);
+        dualLockChip.setContentDescription("连接信息");
+        dualLockChip.setOnClickListener(v -> showSiteInfo());
+        dualLockIcon = new ImageView(vctx);
+        dualLockIcon.setImageResource(com.xm486.pimet.R.drawable.ic_search);
+        dualLockChip.addView(dualLockIcon, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+        LinearLayout.LayoutParams lockLp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        lockLp.setMarginEnd(dp(4));
+        dualAddressCard.addView(dualLockChip, lockLp);
+
+        dualUrlSlot = new LinearLayout(vctx);
+        dualUrlSlot.setOrientation(LinearLayout.HORIZONTAL);
+        dualUrlSlot.setGravity(Gravity.CENTER_VERTICAL);
+        dualAddressCard.addView(dualUrlSlot, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        dualClearBtn = new ImageView(vctx);
+        dualClearBtn.setImageResource(com.xm486.pimet.R.drawable.ic_close);
+        dualClearBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        dualClearBtn.setContentDescription("清除地址");
+        dualClearBtn.setVisibility(View.GONE);
+        dualClearBtn.setOnClickListener(v -> urlField.setText(""));
+        dualAddressCard.addView(dualClearBtn, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        dualRefreshBtn = new ImageView(vctx);
+        dualRefreshBtn.setImageResource(com.xm486.pimet.R.drawable.ic_refresh);
+        dualRefreshBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        dualRefreshBtn.setContentDescription("刷新/停止");
+        dualRefreshBtn.setOnClickListener(v -> {
+            if (isCurrentTabLoading()) stopCurrentLoading();
+            else reload();
+        });
+        dualAddressCard.addView(dualRefreshBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        dualTopBar.addView(dualAddressCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        dualTopBar.setVisibility(View.GONE);
+        column.addView(dualTopBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- 加载进度
         progress = new ProgressBar(vctx, null, android.R.attr.progressBarStyleHorizontal);
@@ -647,6 +745,86 @@ public final class FloatingApps {
         // ---- 网页：每个标签一个 WebView，叠在同一个 webFrame 里
         webFrame = new FrameLayout(vctx);
         column.addView(webFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // ---- CookieBox 原生双栏底栏：14dp 侧边距 + 2dp 底边距 + 46dp 高度 26dp 圆角悬浮胶囊（← → □+角标 🔵π ☰）
+        dualBottomWrap = new FrameLayout(vctx);
+        dualBottomWrap.setPadding(dp(14), dp(4), dp(14), dp(2));
+
+        dualBottomDock = new LinearLayout(vctx);
+        dualBottomDock.setOrientation(LinearLayout.HORIZONTAL);
+        dualBottomDock.setGravity(Gravity.CENTER_VERTICAL);
+        dualBottomDock.setPadding(dp(6), 0, dp(8), 0);
+        dualBottomDock.setElevation(dp(8));
+
+        dualBackBtnWrap = new FrameLayout(vctx);
+        dualBackBtnWrap.setContentDescription("后退");
+        dualBackIcon = new ImageView(vctx);
+        dualBackIcon.setImageResource(com.xm486.pimet.R.drawable.ic_arrow_back);
+        dualBackBtnWrap.addView(dualBackIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        dualBackBtnWrap.setOnClickListener(v -> runBuiltin("back", active, v, null));
+        dualBottomDock.addView(dualBackBtnWrap, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        dualForwardBtnWrap = new FrameLayout(vctx);
+        dualForwardBtnWrap.setContentDescription("前进");
+        dualForwardIcon = new ImageView(vctx);
+        dualForwardIcon.setImageResource(com.xm486.pimet.R.drawable.ic_arrow_forward);
+        dualForwardBtnWrap.addView(dualForwardIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        dualForwardBtnWrap.setOnClickListener(v -> goForwardTab(active));
+        dualBottomDock.addView(dualForwardBtnWrap, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        dualTabsBtnWrap = new FrameLayout(vctx);
+        dualTabsBtnWrap.setContentDescription("标签页");
+        dualTabsIcon = new ImageView(vctx);
+        dualTabsIcon.setImageResource(com.xm486.pimet.R.drawable.ic_tabs);
+        dualTabsBtnWrap.addView(dualTabsIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        dualTabBadge = new TextView(vctx);
+        dualTabBadge.setGravity(Gravity.CENTER);
+        dualTabBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        dualTabBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        dualTabBadge.setTextColor(Color.WHITE);
+        dualTabBadge.setPadding(dp(4), 0, dp(4), 0);
+        dualTabBadge.setMinWidth(dp(16));
+        dualTabBadge.setMinHeight(dp(16));
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.CENTER);
+        badgeLp.setMarginStart(dp(10));
+        badgeLp.bottomMargin = dp(10);
+        dualTabsBtnWrap.addView(dualTabBadge, badgeLp);
+        dualTabsBtnWrap.setOnClickListener(v -> openSwitcher());
+        dualTabsBtnWrap.setOnLongClickListener(v -> {
+            showNewTabChooser(v);
+            return true;
+        });
+        dualBottomDock.addView(dualTabsBtnWrap, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        dualPiBtn = new TextView(vctx);
+        dualPiBtn.setText("π");
+        dualPiBtn.setGravity(Gravity.CENTER);
+        dualPiBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        dualPiBtn.setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD);
+        dualPiBtn.setTextColor(Color.WHITE);
+        dualPiBtn.setSingleLine(true);
+        dualPiBtn.setContentDescription("回到 PiMet 工作台");
+        dualPiBtn.setOnClickListener(v -> openWorkbench());
+        dualPiBtn.setOnLongClickListener(v -> {
+            if (web != null) showAskPiMenu(v);
+            else openWorkbench();
+            return true;
+        });
+        LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(88), dp(36));
+        piLp.setMargins(dp(4), 0, dp(4), 0);
+        dualBottomDock.addView(dualPiBtn, piLp);
+
+        dualMenuBtnWrap = new FrameLayout(vctx);
+        dualMenuBtnWrap.setContentDescription("菜单");
+        dualMenuIcon = new ImageView(vctx);
+        dualMenuIcon.setImageResource(com.xm486.pimet.R.drawable.ic_menu);
+        dualMenuBtnWrap.addView(dualMenuIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        dualMenuBtnWrap.setOnClickListener(this::showUiMenu);
+        dualBottomDock.addView(dualMenuBtnWrap, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        dualBottomWrap.addView(dualBottomDock, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+        dualBottomWrap.setVisibility(View.GONE);
+        column.addView(dualBottomWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- 标签页网格
         switcher = new FrameLayout(vctx);
@@ -1060,6 +1238,7 @@ public final class FloatingApps {
             try { t.web.onResume(); } catch (Throwable ignored) {}
             t.web.bringToFront();
             syncDesktopViewport(t, effDesktop, true);
+            applyZoom(t);
         } else {
             if (t.web.getParent() == webFrame) {
                 webFrame.removeView(t.web);
@@ -1279,6 +1458,7 @@ public final class FloatingApps {
             busyPulse = null;
             tabCountBtn.setAlpha(1f);
         }
+        syncDualBottomControls(n, busy != null);
 
         // Pi 状态条：Pi 正在一个用户没在看的标签里操作，或者已经被叫停
         boolean showBanner = !fullscreen && (sPiStopped || (busy != null && (busy != active || activeRemoteTabId != null)));
@@ -1580,6 +1760,8 @@ public final class FloatingApps {
         } else if (tabId.equals(attachedRemoteTabId) || tabId.equals(attachingRemoteTabId)) {
             detachCurrentRemoteSurface(true);
         }
+        remoteTransSessions.remove(tabId);
+        remoteTransAnnounceTabs.remove(tabId);
         workerPool.unregisterRemoteTab(tabId);
         refreshTabs();
         if (slot != null) {
@@ -1779,7 +1961,9 @@ public final class FloatingApps {
         }
         String msg = u.startsWith("https://") ? "连接是安全的（HTTPS）" : u.startsWith("http://") ? "连接不安全（HTTP）" : "本地页面";
         new AlertDialog.Builder(host).setTitle(Uri.parse(u).getHost() == null ? "页面信息" : Uri.parse(u).getHost())
-                .setMessage(msg + "\n\n" + u).setPositiveButton("好", null).show();
+                .setMessage(msg + "\n\n" + u)
+                .setNeutralButton("复制网址", (d, w) -> copyUrl())
+                .setPositiveButton("好", null).show();
     }
 
     // ---- 书签
@@ -2020,6 +2204,11 @@ public final class FloatingApps {
             public void set(String url, int pct) {
                 saveZoom(t, url, pct, t);
             }
+
+            @Override
+            public boolean isDesktop(String url) {
+                return effectiveDesktopOf(t);
+            }
         };
     }
 
@@ -2048,7 +2237,7 @@ public final class FloatingApps {
         if (u == null) u = t.url;
         if (u == null || u.startsWith("about:")) return;
         t.web.getSettings().setTextZoom(100);
-        WebPinchZoom.applyPercent(t.web, zoomFor(t, u));
+        WebPinchZoom.applyPercent(t.web, zoomFor(t, u), effectiveDesktopOf(t));
     }
 
     /** 和工作台一样的缩放面板：预设 50/75/100/125/150、自定义 25–300、完成 */
@@ -2481,6 +2670,7 @@ public final class FloatingApps {
                 t.loading = false;
                 t.finishedSeq = t.navSeq;
                 if (t == active) updateProgress();
+                syncDesktopViewport(t, effectiveDesktopOf(t), true);
                 applyZoom(t);
                 if (!t.pi && !WebPinchZoom.isLocal(url)) {
                     try { com.xm486.pimet.translation.WebTranslationManager.maybeAutoTranslate(view, ctx, url); } catch (Throwable ignored) {}
@@ -2500,20 +2690,21 @@ public final class FloatingApps {
                 recordHistory(t, t.url, t.title);
                 if (isTrusted(url)) view.evaluateJavascript(HELPER_JS, null);
                 reloadConfigIfChanged();
-                syncDesktopViewport(t, effectiveDesktopOf(t), true);
                 injectUiCss(t, view);
                 injectScripts(t, view, url, "document-end");
                 injectScripts(t, view, url, "document-idle");
+                if (t == active) refreshTabs();
             }
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
-                applyZoom(t);
                 syncDesktopViewport(t, effectiveDesktopOf(t), true);
+                applyZoom(t);
                 if (WebPinchZoom.isLocal(url)) PiWebCompat.apply(view, url);
                 injectUiCss(t, view);
                 injectScripts(t, view, url, "document-start");
                 injectScripts(t, view, url, "document-end");
+                if (t == active) refreshTabs();
             }
 
             /** HTTP 基本认证（如 ttyd、路由器后台、Nginx auth_basic）：WebView 默认直接取消 → 白屏，这里弹登录框 */
@@ -2548,6 +2739,7 @@ public final class FloatingApps {
                 if (!t.loading) { t.navSeq++; t.finishedSeq = t.navSeq; }
                 t.url = url != null ? url : "";
                 showUrl(t, url);
+                if (t == active) refreshTabs();
             }
 
             @Override
@@ -3139,6 +3331,7 @@ public final class FloatingApps {
     private void updateProgress() {
         if (fullscreen) {
             progress.setVisibility(View.GONE);
+            syncDualRefreshBtn(false);
             return;
         }
         if (activeRemoteTabId != null) {
@@ -3148,16 +3341,19 @@ public final class FloatingApps {
             boolean show = loading && prog < 100;
             progress.setProgress(Math.max(5, prog));
             progress.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+            syncDualRefreshBtn(loading);
             return;
         }
         Tab t = active;
         if (t == null) {
             progress.setVisibility(View.INVISIBLE);
+            syncDualRefreshBtn(false);
             return;
         }
         boolean show = t.loading && t.progress < 100;
         progress.setProgress(Math.max(5, t.progress));
         progress.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+        syncDualRefreshBtn(t.loading);
     }
 
     private void reload() {
@@ -3226,7 +3422,11 @@ public final class FloatingApps {
     }
 
     private boolean isBottomToolbar() {
-        return "bottom".equalsIgnoreCase(uiObj("theme").optString("toolbarPosition", "top"));
+        return "bottom".equalsIgnoreCase(uiObj("theme").optString("toolbarPosition", "dual"));
+    }
+
+    private boolean isDualToolbar() {
+        return "dual".equalsIgnoreCase(uiObj("theme").optString("toolbarPosition", "dual"));
     }
 
     private Boolean lastBarHome = null;
@@ -3239,6 +3439,10 @@ public final class FloatingApps {
      */
     private void syncUrlPill() {
         if (urlPill == null || bar == null) return;
+        if (isDualToolbar()) {
+            if (dualAddressCard != null) dualAddressCard.setVisibility(View.VISIBLE);
+            return;
+        }
         boolean onHome = activeRemoteTabId == null
                 && active != null && isHomeUrl(active.url)
                 && (urlField == null || !urlField.hasFocus());
@@ -3292,6 +3496,10 @@ public final class FloatingApps {
     /** 要主动聚焦地址栏前先显示出来（主页上它是隐藏的，隐藏的 View 拿不到焦点） */
     private void revealUrlPill() {
         if (urlPill == null || bar == null) return;
+        if (isDualToolbar()) {
+            if (dualTopBar != null && !fullscreen) dualTopBar.setVisibility(View.VISIBLE);
+            return;
+        }
         if (isBottomToolbar()) {
             lastBarHome = false;
             applyBarLayout(false);
@@ -3300,22 +3508,121 @@ public final class FloatingApps {
         }
     }
 
+    private boolean isCurrentTabLoading() {
+        if (activeRemoteTabId != null) {
+            JSONObject meta = activeRemoteMeta();
+            return meta != null && meta.optBoolean("loading", false);
+        }
+        return active != null && active.loading;
+    }
+
+    private void stopCurrentLoading() {
+        if (activeRemoteTabId != null) {
+            final String rid = activeRemoteTabId;
+            try {
+                dispatchRemoteAction(rid, new JSONObject().put("action", "stop").put("tab", rid), "ui-stop", 5000L, true);
+            } catch (Throwable ignored) {}
+            return;
+        }
+        if (active != null && active.web != null) active.web.stopLoading();
+    }
+
+    private void syncDualClearBtn() {
+        if (dualClearBtn == null || urlField == null) return;
+        boolean show = urlField.hasFocus() && urlField.getText() != null && urlField.getText().length() > 0;
+        dualClearBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void syncDualRefreshBtn(boolean loading) {
+        if (dualRefreshBtn == null) return;
+        dualRefreshBtn.setImageResource(loading ? com.xm486.pimet.R.drawable.ic_close : com.xm486.pimet.R.drawable.ic_refresh);
+        dualRefreshBtn.setContentDescription(loading ? "停止加载" : "刷新");
+    }
+
+    private void syncDualLockChip(String url, boolean isRemote) {
+        if (dualLockChip == null || dualLockIcon == null) return;
+        int chipBg;
+        int iconTint;
+        int resId;
+        if (isRemote) {
+            chipBg = cDark ? 0xFF1E3A8A : 0xFFDBEAFE;
+            iconTint = cDark ? 0xFF93C5FD : 0xFF1D4ED8;
+            resId = com.xm486.pimet.R.drawable.ic_zap;
+        } else if (url == null || url.isEmpty() || isHomeUrl(url)) {
+            chipBg = cDark ? 0xFF334155 : 0xFFE2E8F0;
+            iconTint = cDark ? 0xFFCBD5E1 : 0xFF475569;
+            resId = com.xm486.pimet.R.drawable.ic_search;
+        } else if (url.startsWith("https://")) {
+            chipBg = cDark ? 0xFF1E3A8A : 0xFFDBEAFE;
+            iconTint = cDark ? 0xFF93C5FD : 0xFF1D4ED8;
+            resId = com.xm486.pimet.R.drawable.ic_lock;
+        } else if (url.startsWith("http://")) {
+            chipBg = cDark ? 0xFF7C2D12 : 0xFFFFEDD5;
+            iconTint = cDark ? 0xFFFDBA74 : 0xFFEA580C;
+            resId = com.xm486.pimet.R.drawable.ic_public;
+        } else {
+            chipBg = cDark ? 0xFF334155 : 0xFFE2E8F0;
+            iconTint = cDark ? 0xFFCBD5E1 : 0xFF475569;
+            resId = com.xm486.pimet.R.drawable.ic_public;
+        }
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(chipBg);
+        dualLockChip.setBackground(gd);
+        dualLockIcon.setImageResource(resId);
+        dualLockIcon.setColorFilter(iconTint);
+    }
+
+    private void syncDualBottomControls(int tabCount, boolean piBusy) {
+        if (dualBottomDock == null) return;
+        boolean canBack = activeRemoteTabId != null
+                ? remoteCanGoBack()
+                : (active != null && web != null && !isHomeUrl(currentUrl()) && web.canGoBack());
+        boolean canFwd = activeRemoteTabId != null
+                ? remoteCanGoForward()
+                : (active != null && web != null && web.canGoForward());
+        if (dualBackBtnWrap != null) {
+            dualBackBtnWrap.setEnabled(canBack);
+            dualBackBtnWrap.setAlpha(canBack ? 1f : 0.32f);
+        }
+        if (dualForwardBtnWrap != null) {
+            dualForwardBtnWrap.setEnabled(canFwd);
+            dualForwardBtnWrap.setAlpha(canFwd ? 1f : 0.32f);
+        }
+        if (dualTabBadge != null) {
+            dualTabBadge.setText(tabCount > 99 ? "99+" : String.valueOf(tabCount));
+            int blue = uiHas("theme", "accent") ? cAccent : 0xFF1D4ED8;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(8));
+            bg.setColor(piBusy ? cAccent : blue);
+            dualTabBadge.setBackground(bg);
+        }
+    }
+
     private void showUrl(Tab t, String url) {
         if (activeRemoteTabId != null) {
             syncUrlPill();
+            syncDualLockChip(url, true);
             if (!urlField.hasFocus()) {
                 siteIcon.setText("⚡");
                 String shown = url == null ? "" : url.replaceFirst("^https?://(www\\.)?", "");
                 if (shown.endsWith("/")) shown = shown.substring(0, shown.length() - 1);
                 urlField.setText(shown);
             }
+            syncDualClearBtn();
             return;
         }
         if (t == active) syncUrlPill();
-        if (t != active || urlField.hasFocus()) return;
+        if (t != active) return;
+        syncDualLockChip(url, false);
+        if (urlField.hasFocus()) {
+            syncDualClearBtn();
+            return;
+        }
         if (url == null || url.isEmpty() || isHomeUrl(url)) {
             siteIcon.setText("🔍");
             urlField.setText("");
+            syncDualClearBtn();
             return;
         }
         String prefix = "file://" + pagesDir.getAbsolutePath() + "/";
@@ -3335,6 +3642,7 @@ public final class FloatingApps {
             siteIcon.setText("ⓘ");
             urlField.setText(url);
         }
+        syncDualClearBtn();
     }
 
     private String normalizeUrl(String input) {
@@ -3414,13 +3722,46 @@ public final class FloatingApps {
 
         root.setBackgroundColor(cBar);
         bar.setBackgroundColor(cBar);
+        if (dualTopBar != null) dualTopBar.setBackgroundColor(cBar);
+        if (dualBottomWrap != null) dualBottomWrap.setBackgroundColor(cBar);
         for (TextView t : new TextView[]{homeBtn, extBtn, menuBtn, siteIcon}) t.setTextColor(cFg);
         GradientDrawable ub = new GradientDrawable();
         ub.setColor(cPill);
         ub.setCornerRadius(dp(22));
         urlPill.setBackground(ub);
+        if (dualAddressCard != null) {
+            GradientDrawable dab = new GradientDrawable();
+            dab.setCornerRadius(dp(20));
+            dab.setColor(cDark ? 0xFF1E293B : 0xFFF1F5F9);
+            dab.setStroke(Math.max(1, dp(1)), cDark ? 0xFF334155 : 0xFFDCE3EC);
+            dualAddressCard.setBackground(dab);
+            int dualIconFg = cDark ? 0xFFCBD5E1 : 0xFF334155;
+            if (dualClearBtn != null) dualClearBtn.setColorFilter(dualIconFg);
+            if (dualRefreshBtn != null) dualRefreshBtn.setColorFilter(dualIconFg);
+        }
+        if (dualBottomDock != null) {
+            GradientDrawable dbb = new GradientDrawable();
+            dbb.setCornerRadius(dp(26));
+            dbb.setColor(cDark ? 0xFF1E2430 : 0xFFF2F4F8);
+            dbb.setStroke(Math.max(1, dp(1)), cDark ? 0xFF2E3748 : 0xFFDCE3EC);
+            dualBottomDock.setBackground(dbb);
+            int dockFg = cDark ? 0xFFCBD5E1 : 0xFF334155;
+            if (dualBackIcon != null) dualBackIcon.setColorFilter(dockFg);
+            if (dualForwardIcon != null) dualForwardIcon.setColorFilter(dockFg);
+            if (dualTabsIcon != null) dualTabsIcon.setColorFilter(dockFg);
+            if (dualMenuIcon != null) dualMenuIcon.setColorFilter(dockFg);
+            if (dualPiBtn != null) {
+                int piColor = uiHas("theme", "accent") ? cAccent : 0xFF1D4ED8;
+                GradientDrawable pib = new GradientDrawable();
+                pib.setCornerRadius(dp(19));
+                pib.setColor(piColor);
+                dualPiBtn.setBackground(pib);
+                dualPiBtn.setTextColor(isLightColor(piColor) ? 0xFF0E1525 : Color.WHITE);
+            }
+        }
         urlField.setTextColor(cAddr);
         urlField.setHintTextColor(cDim);
+        syncDualLockChip(currentUrl(), activeRemoteTabId != null);
         try {
             progress.setProgressTintList(android.content.res.ColorStateList.valueOf(cAccent));
             progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT));
@@ -3903,6 +4244,7 @@ public final class FloatingApps {
         if (!pool.updateTabStateFromEvent(ev)) return;
         final String tid = ev.optString("tabId", "").trim();
         final String evUrl = ev.has("url") ? ev.optString("url", "") : null;
+        final boolean pageFinished = ev.optBoolean("pageFinished", false);
         MAIN.post(() -> {
             if (tid.equals(activeRemoteTabId)) {
                 if (!urlField.hasFocus()) {
@@ -3916,6 +4258,15 @@ public final class FloatingApps {
                 updateProgress();
             }
             refreshTabs();
+            refreshBall();
+            if (pageFinished) {
+                String u = evUrl;
+                if (u == null) {
+                    JSONObject meta = pool.getCachedTabMeta(tid);
+                    u = meta != null ? meta.optString("url", "") : "";
+                }
+                maybeAutoTranslateRemote(tid, u);
+            }
         });
     }
 
@@ -7710,11 +8061,48 @@ public final class FloatingApps {
         return a;
     }
 
-    /** 按配置重建工具栏（按钮顺序/隐藏/自定义按钮、上下位置、字体缩放） */
+    /** 按配置重建工具栏（按钮顺序/隐藏/自定义按钮、上下位置、双栏、字体缩放） */
     private void renderToolbar() {
         barOrigLp.clear();
         lastBarHome = null;
         float fs = fontScale();
+        boolean dual = isDualToolbar();
+        if (dual) {
+            bar.setVisibility(View.GONE);
+            if (dualTopBar != null) dualTopBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+            if (dualBottomWrap != null) dualBottomWrap.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+            if (urlField.getParent() != dualUrlSlot && dualUrlSlot != null) {
+                if (urlField.getParent() instanceof ViewGroup) ((ViewGroup) urlField.getParent()).removeView(urlField);
+                dualUrlSlot.addView(urlField, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            }
+            urlField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15 * fs);
+            urlField.setPadding(dp(4), 0, dp(4), 0);
+            if (progress != null) {
+                ViewGroup.LayoutParams prLp = progress.getLayoutParams();
+                if (prLp != null && prLp.height != dp(2)) {
+                    prLp.height = dp(2);
+                    progress.setLayoutParams(prLp);
+                }
+            }
+            syncUrlPill();
+            refreshTabs();
+            return;
+        }
+        if (dualTopBar != null) dualTopBar.setVisibility(View.GONE);
+        if (dualBottomWrap != null) dualBottomWrap.setVisibility(View.GONE);
+        bar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+        if (urlField.getParent() != urlPill) {
+            if (urlField.getParent() instanceof ViewGroup) ((ViewGroup) urlField.getParent()).removeView(urlField);
+            urlPill.addView(urlField, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
+        urlField.setPadding(dp(8), 0, dp(4), 0);
+        if (progress != null) {
+            ViewGroup.LayoutParams prLp = progress.getLayoutParams();
+            if (prLp != null && prLp.height != dp(3)) {
+                prLp.height = dp(3);
+                progress.setLayoutParams(prLp);
+            }
+        }
         bar.removeAllViews();
         boolean hasMenu = false;
         List<JSONObject> items = new ArrayList<>();
@@ -7853,8 +8241,12 @@ public final class FloatingApps {
                     ballTranslate = ballItem("译", "网页翻译（长按选翻译引擎）", 14, v -> toggleTranslate());
                     ballTranslate.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                     ballTranslate.setOnLongClickListener(v -> {
-                        if (host != null && web != null) {
-                            try { com.xm486.pimet.translation.WebTranslationDialog.show(host, web); } catch (Throwable ignored) {}
+                        if (host != null) {
+                            if (activeRemoteTabId != null) {
+                                openRemoteTranslationDialog(activeRemoteTabId);
+                            } else if (web != null) {
+                                try { com.xm486.pimet.translation.WebTranslationDialog.show(host, web); } catch (Throwable ignored) {}
+                            }
                         }
                         return true;
                     });
@@ -7971,7 +8363,13 @@ public final class FloatingApps {
                 case "back": enabled = activeRemoteTabId != null ? remoteCanGoBack() : (web != null && web.canGoBack()); break;
                 case "bookmark": title = isBookmarked(u) ? "★ 已加书签（点按移除）" : "☆ 添加书签"; enabled = webPage; break;
                 case "shortcut": enabled = activeRemoteTabId == null && !isHomeUrl(u) && (webPage || isTrusted(u)); break;
-                case "translate": if (title.isEmpty()) title = active != null && active.translated ? "显示原文" : "网页翻译"; enabled = activeRemoteTabId == null && webPage; break;
+                case "translate": {
+                    boolean remTr = activeRemoteTabId != null && activeRemoteMeta() != null && activeRemoteMeta().optBoolean("translated", false);
+                    boolean locTr = activeRemoteTabId == null && active != null && active.translated;
+                    if (title.isEmpty()) title = (remTr || locTr) ? "显示原文" : "网页翻译";
+                    enabled = webPage;
+                    break;
+                }
                 case "desktop": checkable = true; checked = activeRemoteTabId != null ? remoteIsDesktop() : (active != null && active.desktop); break;
                 case "fullscreen": if (title.isEmpty()) title = fullscreen ? "退出全屏" : "全屏"; break;
                 case "share": case "copy": case "external": enabled = webPage; break;
@@ -7996,7 +8394,7 @@ public final class FloatingApps {
         try {
             if (Build.VERSION.SDK_INT >= 28) m.setGroupDividerEnabled(true);
         } catch (Throwable ignored) {}
-        final View anc = anchor != null ? anchor : menuBtn;
+        final View anc = anchor != null ? anchor : (isDualToolbar() && dualMenuBtnWrap != null ? dualMenuBtnWrap : menuBtn);
         pm.setOnMenuItemClickListener(item -> {
             int i = item.getItemId() - 1;
             if (i < 0 || i >= byItem.size()) return false;
@@ -8144,8 +8542,8 @@ public final class FloatingApps {
                 else goHome(t, true);
                 break;
             case "url":
-                // 工具栏里没有地址栏（ui.json 去掉了 url）时用对话框输入；urlField 本身总在 urlPill 里
-                if (urlPill.getParent() == null) { askUrl(); break; }
+                // 工具栏里没有地址栏（ui.json 去掉了 url）时用对话框输入；urlField 本身总在 urlPill / dualUrlSlot 里
+                if (!isDualToolbar() && urlPill.getParent() == null) { askUrl(); break; }
                 revealUrlPill();
                 urlField.requestFocus();
                 InputMethodManager imm = (InputMethodManager) vctx.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -9350,8 +9748,12 @@ public final class FloatingApps {
         ballTranslate = ballItem("译", "网页翻译（长按选翻译引擎）", 14, v -> toggleTranslate());
         ballTranslate.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         ballTranslate.setOnLongClickListener(v -> {
-            if (host != null && web != null) {
-                try { com.xm486.pimet.translation.WebTranslationDialog.show(host, web); } catch (Throwable ignored) {}
+            if (host != null) {
+                if (activeRemoteTabId != null) {
+                    openRemoteTranslationDialog(activeRemoteTabId);
+                } else if (web != null) {
+                    try { com.xm486.pimet.translation.WebTranslationDialog.show(host, web); } catch (Throwable ignored) {}
+                }
             }
             return true;
         });
@@ -9434,7 +9836,9 @@ public final class FloatingApps {
             ballFull.setText(fullscreen ? "✕" : "⛶");
             ballFull.setContentDescription(fullscreen ? "退出全屏" : "全屏");
         }
-        boolean tr = active != null && active.translated;
+        boolean tr = activeRemoteTabId != null
+                ? (activeRemoteMeta() != null && activeRemoteMeta().optBoolean("translated", false))
+                : (active != null && active.translated);
         if (ballTranslate != null) {
             ballTranslate.setText(tr ? "原" : "译");
             ballTranslate.setTextColor(tr ? p.accent : p.text);
@@ -9591,15 +9995,294 @@ public final class FloatingApps {
 
     // ---- 悬浮球功能
 
+    private final java.util.concurrent.ConcurrentHashMap<String, String> remoteTransSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<String> remoteTransAnnounceTabs = Collections.synchronizedSet(new HashSet<>());
+    private long lastRemoteTransErrToastAt = 0L;
+    private String lastRemoteTransErrToast = "";
+
     private void toggleTranslate() {
-        if (web == null || host == null) {
-            Toast.makeText(ctx, web == null ? "网页翻译失败：当前没有打开的网页" : "网页翻译失败：浏览器窗口还没准备好", Toast.LENGTH_SHORT).show();
+        if (host == null) {
+            Toast.makeText(ctx, "网页翻译失败：浏览器窗口还没准备好", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (activeRemoteTabId != null) {
+            final String tid = activeRemoteTabId;
+            JSONObject meta = activeRemoteMeta();
+            String url = meta != null ? meta.optString("url", "") : "";
+            if (url.isEmpty() || url.startsWith("about:") || url.startsWith("data:")) {
+                Toast.makeText(ctx, "网页翻译失败：页面还没加载完成", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            boolean isTrans = meta != null && meta.optBoolean("translated", false);
+            if (isTrans) {
+                remoteTransSessions.remove(tid);
+                sendRemoteTransRestore(tid, true);
+            } else {
+                String h = com.xm486.pimet.translation.TranslationSites.hostOf(url);
+                if (h != null) remoteTransSessions.put(tid, h);
+                sendRemoteTransStart(tid, false, true);
+            }
+            return;
+        }
+        if (web == null) {
+            Toast.makeText(ctx, "网页翻译失败：当前没有打开的网页", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
             com.xm486.pimet.translation.WebTranslationManager.toggleTranslation(web, host);
         } catch (Throwable t) {
             Toast.makeText(ctx, "翻译失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String toHexRgb(int color) {
+        return String.format(java.util.Locale.US, "#%06X", (0xFFFFFF & color));
+    }
+
+    private void sendRemoteTransStart(String tabId, boolean auto, boolean announce) {
+        if (tabId == null || tabId.isEmpty() || workerPool == null) return;
+        final ProxyWorkerPool.WorkerSlot slot = workerPool.slotForTab(tabId);
+        if (slot == null) return;
+        if (announce) remoteTransAnnounceTabs.add(tabId);
+        else remoteTransAnnounceTabs.remove(tabId);
+
+        ThemeManager.ThemePalette p = ThemeManager.getEffectivePalette(ctx);
+        String mode = com.xm486.pimet.PiMetConfig.getTransDisplayMode(ctx);
+        int batchMax = com.xm486.pimet.PiMetConfig.getTransBatchMax(ctx);
+        int charMax = com.xm486.pimet.PiMetConfig.getTransCharMax(ctx);
+        workerPool.setTabTranslated(tabId, true);
+        MAIN.post(this::refreshBall);
+
+        mirrorExec.execute(() -> {
+            try {
+                JSONObject req = new JSONObject()
+                        .put("action", "trans_start")
+                        .put("tab", tabId)
+                        .put("mode", mode)
+                        .put("auto", auto)
+                        .put("batchMax", batchMax)
+                        .put("charMax", charMax)
+                        .put("accent", toHexRgb(p.accent))
+                        .put("bg", toHexRgb(p.bgPanel))
+                        .put("border", toHexRgb(p.border))
+                        .put("text", toHexRgb(p.text));
+                JSONObject resp = workerPool.callRpc(slot, req, "ui-trans-start-" + tabId, 5000L);
+                if (resp == null || !resp.optBoolean("success", false)) {
+                    remoteTransAnnounceTabs.remove(tabId);
+                    workerPool.setTabTranslated(tabId, false);
+                    MAIN.post(() -> {
+                        refreshBall();
+                        if (announce) {
+                            String msg = resp != null ? resp.optString("error", "页面还没加载完成") : "翻译请求失败";
+                            Toast.makeText(ctx, "网页翻译失败：" + msg, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            } catch (Throwable e) {
+                remoteTransAnnounceTabs.remove(tabId);
+                workerPool.setTabTranslated(tabId, false);
+                MAIN.post(() -> {
+                    refreshBall();
+                    if (announce) Toast.makeText(ctx, "网页翻译失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void sendRemoteTransRestore(String tabId, boolean toast) {
+        if (tabId == null || tabId.isEmpty() || workerPool == null) return;
+        final ProxyWorkerPool.WorkerSlot slot = workerPool.slotForTab(tabId);
+        remoteTransAnnounceTabs.remove(tabId);
+        workerPool.setTabTranslated(tabId, false);
+        MAIN.post(this::refreshBall);
+        if (slot == null) return;
+        mirrorExec.execute(() -> {
+            try {
+                workerPool.callRpc(slot, new JSONObject().put("action", "trans_restore").put("tab", tabId),
+                        "ui-trans-restore-" + tabId, 5000L);
+            } catch (Throwable ignored) {}
+        });
+        if (toast) Toast.makeText(ctx, "已还原网页原文", Toast.LENGTH_SHORT).show();
+    }
+
+    private void openRemoteTranslationDialog(String tabId) {
+        if (host == null || host.isFinishing() || tabId == null || tabId.isEmpty()) return;
+        try {
+            com.xm486.pimet.translation.WebTranslationDialog.show(host, new com.xm486.pimet.translation.WebTranslationDialog.RemoteHost() {
+                @Override
+                public String getUrl() {
+                    JSONObject m = workerPool != null ? workerPool.getCachedTabMeta(tabId) : null;
+                    return m != null ? m.optString("url", "") : "";
+                }
+
+                @Override
+                public void onRestore() {
+                    remoteTransSessions.remove(tabId);
+                    sendRemoteTransRestore(tabId, false);
+                }
+
+                @Override
+                public void onRefresh() {
+                    sendRemoteTransRestore(tabId, false);
+                    MAIN.postDelayed(() -> sendRemoteTransStart(tabId, false, false), 80L);
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void maybeAutoTranslateRemote(String tabId, String url) {
+        if (tabId == null || tabId.isEmpty() || url == null || url.isEmpty()) return;
+        String h = com.xm486.pimet.translation.TranslationSites.hostOf(url);
+        if (h == null) return;
+        int rule = com.xm486.pimet.translation.TranslationSites.ruleFor(ctx, h);
+        if (rule == com.xm486.pimet.translation.TranslationSites.RULE_NEVER) {
+            remoteTransSessions.remove(tabId);
+            return;
+        }
+        boolean session = h.equals(remoteTransSessions.get(tabId));
+        if (rule != com.xm486.pimet.translation.TranslationSites.RULE_ALWAYS && !session) return;
+        MAIN.postDelayed(() -> {
+            if (workerPool == null || workerPool.slotForTab(tabId) == null) return;
+            JSONObject m = workerPool.getCachedTabMeta(tabId);
+            if (m == null) return;
+            String cur = m.optString("url", "");
+            String curH = com.xm486.pimet.translation.TranslationSites.hostOf(cur);
+            if (!h.equals(curH) || m.optBoolean("translated", false)) return;
+            sendRemoteTransStart(tabId, true, false);
+        }, 400L);
+    }
+
+    public void onRemoteTransEvent(String event, JSONObject ev) {
+        if (event == null || ev == null) return;
+        final String tabId = ev.optString("tabId", "").trim();
+        if (tabId.isEmpty()) return;
+        final ProxyWorkerPool pool = workerPool;
+        if (pool == null) return;
+
+        switch (event) {
+            case "trans_batch": {
+                if (pool.slotForTab(tabId) == null) return;
+                final String frameId = ev.optString("frameId", "");
+                final int navSeq = ev.optInt("navSeq", -1);
+                final String batchId = ev.optString("batchId", "");
+                JSONArray arr = ev.optJSONArray("texts");
+                if (frameId.isEmpty() || arr == null) return;
+                List<String> texts = new ArrayList<>(arr.length());
+                for (int i = 0; i < arr.length(); i++) texts.add(arr.optString(i, ""));
+                com.xm486.pimet.translation.WebTranslationManager.translateBatch(
+                        ctx,
+                        texts,
+                        new com.xm486.pimet.translation.WebTranslationManager.TranslationCallback() {
+                            @Override
+                            public void onSuccess(List<String> translatedTexts) {
+                                final ProxyWorkerPool.WorkerSlot slot = pool.slotForTab(tabId);
+                                if (slot == null) return;
+                                JSONArray resArr = new JSONArray();
+                                for (String s : translatedTexts) resArr.put(s);
+                                final String resJson = resArr.toString();
+                                mirrorExec.execute(() -> {
+                                    try {
+                                        JSONObject req = new JSONObject()
+                                                .put("action", "trans_batch_result")
+                                                .put("tab", tabId)
+                                                .put("frameId", frameId)
+                                                .put("navSeq", navSeq)
+                                                .put("batchId", batchId)
+                                                .put("translationsJson", resJson)
+                                                .put("isError", false)
+                                                .put("errMsg", "");
+                                        pool.callRpc(slot, req, "ui-trans-batch-" + batchId, 5000L);
+                                    } catch (Throwable ignored) {}
+                                });
+                            }
+
+                            @Override
+                            public void onError(String error) {
+                                final ProxyWorkerPool.WorkerSlot slot = pool.slotForTab(tabId);
+                                if (slot == null) return;
+                                final String errMsg = (error == null || error.isEmpty()) ? "翻译服务无响应" : error;
+                                mirrorExec.execute(() -> {
+                                    try {
+                                        JSONObject req = new JSONObject()
+                                                .put("action", "trans_batch_result")
+                                                .put("tab", tabId)
+                                                .put("frameId", frameId)
+                                                .put("navSeq", navSeq)
+                                                .put("batchId", batchId)
+                                                .put("translationsJson", "[]")
+                                                .put("isError", true)
+                                                .put("errMsg", errMsg);
+                                        pool.callRpc(slot, req, "ui-trans-batch-err-" + batchId, 5000L);
+                                    } catch (Throwable ignored) {}
+                                });
+                                long now = System.currentTimeMillis();
+                                if (!errMsg.equals(lastRemoteTransErrToast) || now - lastRemoteTransErrToastAt > 8000L) {
+                                    lastRemoteTransErrToast = errMsg;
+                                    lastRemoteTransErrToastAt = now;
+                                    MAIN.post(() -> Toast.makeText(ctx, "网页翻译失败：" + errMsg, Toast.LENGTH_SHORT).show());
+                                }
+                            }
+                        }
+                );
+                break;
+            }
+            case "trans_main_state": {
+                final boolean tr = ev.optBoolean("translated", false);
+                pool.setTabTranslated(tabId, tr);
+                MAIN.post(() -> {
+                    if (!tr) remoteTransSessions.remove(tabId);
+                    if (tabId.equals(activeRemoteTabId)) refreshBall();
+                });
+                break;
+            }
+            case "trans_main_progress": {
+                final String lastErr = ev.optString("lastError", "");
+                final int failed = ev.optInt("failed", 0);
+                final boolean activeFlag = ev.optBoolean("active", false);
+                if (!activeFlag && failed > 0 && !lastErr.isEmpty()) {
+                    long now = System.currentTimeMillis();
+                    if (!lastErr.equals(lastRemoteTransErrToast) || now - lastRemoteTransErrToastAt > 8000L) {
+                        lastRemoteTransErrToast = lastErr;
+                        lastRemoteTransErrToastAt = now;
+                        MAIN.post(() -> Toast.makeText(ctx, "网页翻译部分失败：" + lastErr, Toast.LENGTH_SHORT).show());
+                    }
+                }
+                break;
+            }
+            case "trans_main_init_result": {
+                final String status = ev.optString("status", "");
+                final boolean auto = ev.optBoolean("auto", false);
+                final boolean hasSub = ev.optBoolean("hasSubframes", false);
+                final boolean announced = remoteTransAnnounceTabs.remove(tabId);
+                MAIN.post(() -> {
+                    if ("zh".equals(status) && !hasSub) {
+                        remoteTransSessions.remove(tabId);
+                        pool.setTabTranslated(tabId, false);
+                        if (tabId.equals(activeRemoteTabId)) refreshBall();
+                    }
+                    if (!announced && auto) return;
+                    if (status.startsWith("ok:")) {
+                        if (announced) Toast.makeText(ctx, "正在翻译网页（" + status.substring(3) + " 段）...", Toast.LENGTH_SHORT).show();
+                    } else if ("subframes".equals(status)) {
+                        if (announced) Toast.makeText(ctx, "正在翻译网页子框架...", Toast.LENGTH_SHORT).show();
+                    } else if ("zh".equals(status)) {
+                        if (!auto) Toast.makeText(ctx, "本页已是中文", Toast.LENGTH_SHORT).show();
+                    } else if ("busy".equals(status)) {
+                        if (!auto) Toast.makeText(ctx, "上一次翻译还在进行中", Toast.LENGTH_SHORT).show();
+                    } else if ("nobody".equals(status)) {
+                        if (!auto) Toast.makeText(ctx, "网页翻译失败：页面还没加载完成", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                break;
+            }
+            case "trans_open_settings": {
+                MAIN.post(() -> {
+                    if (tabId.equals(activeRemoteTabId)) openRemoteTranslationDialog(tabId);
+                });
+                break;
+            }
+            default:
+                break;
         }
     }
 
@@ -9815,32 +10498,38 @@ public final class FloatingApps {
         }
     }
 
-    /** 全屏：收起顶栏和系统状态栏/导航栏，只留网页；右上角 ⤡ 或返回键退出 */
+    /** 全屏：收起顶栏/底栏和系统状态栏/导航栏，只留网页；右上角 ⤡ 或返回键退出 */
     private void setFullscreen(boolean on) {
         if (fullscreen == on) return;
         fullscreen = on;
         hideIme();
-        bar.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (isDualToolbar()) {
+            bar.setVisibility(View.GONE);
+            if (dualTopBar != null) dualTopBar.setVisibility(on ? View.GONE : View.VISIBLE);
+            if (dualBottomWrap != null) dualBottomWrap.setVisibility(on ? View.GONE : View.VISIBLE);
+        } else {
+            bar.setVisibility(on ? View.GONE : View.VISIBLE);
+        }
         updateProgress();
         refreshBall();
         exitFullBtn.bringToFront();
         if (ballWrap != null) ballWrap.bringToFront();
         applyConfig();
         applyImmersive(on);
+        ViewCompat.requestApplyInsets(root);
         if (on) Toast.makeText(ctx, ballEnabled() ? "已全屏，点悬浮球里的 ✕ 或按返回键退出" : "已全屏，点右上角 ⤡ 或按返回键退出", Toast.LENGTH_SHORT).show();
     }
 
     /**
-     * 系统栏状态（参数仅为兼容旧调用，实际按当前状态决定）：
+     * 系统栏状态（Edge-to-Edge + WindowInsetsControllerCompat）：
      * - 网页视频全屏：真沉浸式，隐藏状态栏和导航栏，内容铺进刘海区；
-     * - 浏览器全屏：和工作台全屏一样，保留顶部状态栏（时间、电量），只隐藏导航栏和顶栏，状态栏用页面底色；
-     * - 普通：状态栏颜色跟顶栏。
+     * - 浏览器全屏：保留顶部状态栏，隐藏导航栏和顶栏/底栏，状态栏用页面底色；
+     * - 普通：状态栏/导航栏透明贴合边缘，图标深浅与底色自动对比。
      */
-    @SuppressWarnings("deprecation")
     private void applyImmersive(boolean ignored) {
         if (host == null) return;
         Window w = host.getWindow();
-        View decor = w.getDecorView();
+        WindowCompat.setDecorFitsSystemWindows(w, false);
         boolean video = customView != null;
         if (Build.VERSION.SDK_INT >= 28) {
             try {
@@ -9853,39 +10542,43 @@ public final class FloatingApps {
                 }
             } catch (Throwable ignored2) {}
         }
-        if (video) {
-            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-            return;
+        WindowInsetsControllerCompat ic = WindowCompat.getInsetsController(w, w.getDecorView());
+        if (ic != null) {
+            ic.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (video) {
+                ic.hide(WindowInsetsCompat.Type.systemBars());
+            } else if (fullscreen) {
+                ic.show(WindowInsetsCompat.Type.statusBars());
+                ic.hide(WindowInsetsCompat.Type.navigationBars());
+            } else {
+                ic.show(WindowInsetsCompat.Type.systemBars());
+            }
         }
-        decor.setSystemUiVisibility(fullscreen
-                ? View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                : View.SYSTEM_UI_FLAG_VISIBLE);
         applyWindowColors();
+        ViewCompat.requestApplyInsets(root);
     }
 
-    /** 状态栏 / 导航栏颜色：普通时跟顶栏；全屏时顶栏隐藏，状态栏跟页面底色，图标深浅随之切换 */
-    @SuppressWarnings("deprecation")
+    /** 状态栏 / 导航栏颜色：Edge-to-Edge 透明底由 root/decorView 统一承接，深色模式绝不露白 */
     private void applyWindowColors() {
         if (host == null || customView != null) return;
         try {
             Window w = host.getWindow();
-            int status = fullscreen ? pageColor : cBar;
-            w.setStatusBarColor(status);
-            w.setNavigationBarColor(pageColor);
-            View decor = w.getDecorView();
-            int f = decor.getSystemUiVisibility();
-            if (isLightColor(status)) f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            else f &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (isLightColor(pageColor)) f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                else f &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int rootBg = fullscreen ? pageColor : cBar;
+            root.setBackgroundColor(rootBg);
+            if (root.getParent() instanceof View) ((View) root.getParent()).setBackgroundColor(rootBg);
+            w.getDecorView().setBackgroundColor(rootBg);
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 29) {
+                w.setStatusBarContrastEnforced(false);
+                w.setNavigationBarContrastEnforced(false);
             }
-            decor.setSystemUiVisibility(f);
+            WindowInsetsControllerCompat ic = WindowCompat.getInsetsController(w, w.getDecorView());
+            if (ic != null) {
+                boolean light = isLightColor(rootBg);
+                ic.setAppearanceLightStatusBars(light);
+                ic.setAppearanceLightNavigationBars(light);
+            }
         } catch (Throwable ignored) {}
     }
 

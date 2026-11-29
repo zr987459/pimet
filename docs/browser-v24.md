@@ -8,7 +8,7 @@
 ```json
 {
   "version": 1,
-  "theme": {"mode":"auto|light|dark", "accent":"#2196F3", "toolbarBg":null, "toolbarFg":null, "toolbarPosition":"top|bottom", "fontScale":1.0, "tabStyle":"bar|list", "css":""},
+  "theme": {"mode":"auto|light|dark", "accent":"#2196F3", "toolbarBg":null, "toolbarFg":null, "toolbarPosition":"top|bottom|dual", "fontScale":1.0, "tabStyle":"bar|list", "css":""},
   "home": {"homepage":"about:blank 或 URL", "newTab":"homepage|blank|panel:<id>|<URL>"},
   "search": {"default":"bing", "engines":[{"id":"bing","name":"必应","url":"https://www.bing.com/search?q=%s"}], "suggest":true},
   "toolbar": [{"id":"back"},{"id":"forward"},{"id":"url"},{"id":"tabs"},{"id":"menu"},{"id":"my1","icon":"🧪","label":"测试","action":{...}}],

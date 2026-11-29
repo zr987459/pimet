@@ -33,7 +33,7 @@ JSON Pointer：`/theme/accent`、`/toolbar/2`（第 3 个按钮，从 0 开始�
 
 | 字段 | 内容 |
 |---|---|
-| `theme` | `mode`（auto/light/dark）、`accent` 主题色、`toolbarBg` / `toolbarFg`、`toolbarPosition`（top/bottom）、`fontScale`、`tabStyle`（bar/list）、`css`（注入所有页面的 CSS） |
+| `theme` | `mode`（auto/light/dark）、`accent` 主题色、`toolbarBg` / `toolbarFg`、`toolbarPosition`（top/bottom/dual）、`fontScale`、`tabStyle`（bar/list）、`css`（注入所有页面的 CSS） |
 | `home` | `homepage`（主页网址）、`newTab`（homepage / blank / `panel:<id>` / 网址） |
 | `search` | `default` 默认引擎 id、`engines`（`{id,name,url}`，url 里 `%s` 是关键词）、`suggest` |
 | `toolbar` | 按钮数组，顺序即显示顺序：内置 `{"id":"back"}`，或自定义 `{"id":"my1","icon":"🧪","label":"测试","action":{…}}`；不想要的按钮直接从数组里去掉 |

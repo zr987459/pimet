@@ -6,6 +6,7 @@ import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.WindowCompat;
 
 import com.xm486.pimet.ui.FloatingApps;
 import com.xm486.pimet.ui.ThemeHelper;
@@ -25,7 +26,11 @@ public class PiBrowserActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         ThemeHelper.applyTheme(this);
         super.onCreate(savedInstanceState);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        ThemeManager.ThemePalette p = ThemeManager.getEffectivePalette(this);
         container = new FrameLayout(this);
+        container.setBackgroundColor(p.bg);
+        getWindow().getDecorView().setBackgroundColor(p.bg);
         setContentView(container);
         FloatingApps.attachTo(this, container, getIntent());
     }

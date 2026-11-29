@@ -409,6 +409,18 @@ public class AppBridgeManager {
                     }
                     return new JSONObject().put("success", true).put("ok", true);
                 }
+                case "trans_batch":
+                case "trans_main_state":
+                case "trans_main_progress":
+                case "trans_main_init_result":
+                case "trans_open_settings":
+                case "trans_main_retry": {
+                    FloatingApps fa = FloatingApps.current();
+                    if (fa != null) {
+                        fa.onRemoteTransEvent(event, json);
+                    }
+                    return new JSONObject().put("success", true).put("ok", true);
+                }
                 default:
                     return err("未知 worker event: " + event);
             }

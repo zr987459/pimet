@@ -539,7 +539,7 @@ public final class BrowserCustomizer {
         sb.append("每次写入前自动校验，有错不写；并自动备份到 ui.bak/（保留 20 份），改坏了用 ui_restore 回滚。\n\n");
         sb.append("字段：\n");
         sb.append("- version: 1\n");
-        sb.append("- theme: mode auto|light|dark；accent 颜色 #RGB/#RRGGBB/#AARRGGBB；toolbarBg/toolbarFg 颜色或 null（跟随主题）；toolbarPosition top|bottom；fontScale 0.5~3；tabStyle bar|list；css 注入所有页面的 CSS\n");
+        sb.append("- theme: mode auto|light|dark；accent 颜色 #RGB/#RRGGBB/#AARRGGBB；toolbarBg/toolbarFg 颜色或 null（跟随主题）；toolbarPosition top|bottom|dual（dual=顶部地址栏+底部悬浮胶囊操作栏）；fontScale 0.5~3；tabStyle bar|list；css 注入所有页面的 CSS\n");
         sb.append("- home: homepage 主页（空串=内置主页，或 URL / about:blank）；newTab homepage|blank|panel:<面板id>|<URL>\n");
         sb.append("- search: default 默认引擎 id；engines [{id,name,url}]，url 用 %s 代表关键词；suggest true|false\n");
         sb.append("- toolbar / menu: 按钮数组，按顺序显示。项 = {id:<内置id>} 或自定义 {id,icon,label,action}；menu 可用 {type:\"divider\"} 分隔线；删掉某项即隐藏\n");
@@ -576,7 +576,7 @@ public final class BrowserCustomizer {
             d.put("theme", new JSONObject()
                     .put("mode", "auto").put("accent", "#2196F3")
                     .put("toolbarBg", JSONObject.NULL).put("toolbarFg", JSONObject.NULL)
-                    .put("toolbarPosition", "top").put("fontScale", 1.0)
+                    .put("toolbarPosition", "dual").put("fontScale", 1.0)
                     .put("tabStyle", "bar").put("css", ""));
             d.put("home", new JSONObject().put("homepage", "").put("newTab", "homepage"));
             d.put("search", new JSONObject()
@@ -652,7 +652,7 @@ public final class BrowserCustomizer {
             color(t, "accent", "/theme/accent", e, false);
             color(t, "toolbarBg", "/theme/toolbarBg", e, true);
             color(t, "toolbarFg", "/theme/toolbarFg", e, true);
-            oneOf(t, "toolbarPosition", "/theme/toolbarPosition", e, "top", "bottom");
+            oneOf(t, "toolbarPosition", "/theme/toolbarPosition", e, "top", "bottom", "dual");
             oneOf(t, "tabStyle", "/theme/tabStyle", e, "bar", "list");
             number(t, "fontScale", "/theme/fontScale", e, 0.5, 3.0);
             string(t, "css", "/theme/css", e);

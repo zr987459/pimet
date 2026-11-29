@@ -54,6 +54,10 @@ public final class WebPinchZoom {
         int get(String url);
 
         void set(String url, int pct);
+
+        default boolean isDesktop(String url) {
+            return false;
+        }
     }
 
     /**
@@ -81,6 +85,12 @@ public final class WebPinchZoom {
             "  if(!mine){ mine=document.createElement('meta'); mine.id='__pimet_vp'; mine.setAttribute('name','viewport'); }" +
             "  if(mine.getAttribute('content')!==C) mine.setAttribute('content',C);" +
             "  if(!mine.parentNode || ms[ms.length-1]!==mine || force){ if(mine.parentNode) mine.parentNode.removeChild(mine); h.appendChild(mine); }" +
+            "  var st=document.getElementById('__pimet_zoom_css');" +
+            "  var cs=window.__pimetZoomStyle;" +
+            "  if(cs){" +
+            "   if(!st){ st=document.createElement('style'); st.id='__pimet_zoom_css'; (h||document.documentElement).appendChild(st); }" +
+            "   if(st.textContent!==cs) st.textContent=cs;" +
+            "  }else if(st && st.parentNode){ st.parentNode.removeChild(st); }" +
             " };" +
             " if(window.MutationObserver && document.head){" +
             "  var n=0,t0=Date.now();" +
@@ -166,7 +176,7 @@ public final class WebPinchZoom {
         webView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             // 仅宽度变化（转屏/分屏）且非 100% 时重算；高度变化（键盘弹出）不触碰页面
             if ((r - l) != (or - ol) && (r - l) > 0 && z.handles(webView.getUrl()) && z.cur() != 100) {
-                applyPct(webView, z.cur());
+                applyPct(webView, z.cur(), z.isDesktop(webView.getUrl()));
             }
         });
         return z;
@@ -180,9 +190,17 @@ public final class WebPinchZoom {
         return store != null ? clamp(store.get(webView.getUrl())) : getZoom(webView.getContext());
     }
 
+    private boolean isDesktop(String url) {
+        return store != null && store.isDesktop(url);
+    }
+
     /** 直接按百分比应用到当前页面（100 = 恢复页面原始 viewport）。 */
     public static void applyPercent(WebView webView, int pct) {
-        if (webView != null) applyPct(webView, clamp(pct));
+        applyPercent(webView, pct, false);
+    }
+
+    public static void applyPercent(WebView webView, int pct, boolean desktopMode) {
+        if (webView != null) applyPct(webView, clamp(pct), desktopMode);
     }
 
     /**
@@ -226,14 +244,46 @@ public final class WebPinchZoom {
     /** 页面可见/加载完成后调用：按保存的缩放值重设本地页面的布局视口。 */
     public static void apply(WebView webView, String url) {
         if (webView == null || !isLocal(url)) return;
-        applyPct(webView, getZoom(webView.getContext()));
+        applyPct(webView, getZoom(webView.getContext()), false);
     }
 
-    private static void applyPct(WebView webView, float pct) {
-        if (Math.round(pct) == 100) {
-            // 100%：完全不改动页面；仅当本页之前被缩放过时，恢复页面原始 viewport
-            webView.evaluateJavascript("if(window.__pimetZoomFix){window.__pimetZoomVp=null;"
-                    + "window.__pimetZoomFix();}", null);
+    private static void applyPct(WebView webView, float pct, boolean desktopMode) {
+        int rounded = Math.round(pct);
+        if (rounded == 100) {
+            try { webView.setInitialScale(0); } catch (Throwable ignored) {}
+            // 100%：清理防溢出 CSS 与临时 viewport；若 reload 后 WebView 仍停留在旧比例（如 220%），则短暂锁到 1.0 再释放
+            String js = "(function(){try{" +
+                    "var d=document,h=d.head;" +
+                    "var st=d.getElementById('__pimet_zoom_css');if(st&&st.parentNode)st.parentNode.removeChild(st);" +
+                    "window.__pimetZoomVp=null;window.__pimetZoomStyle=null;" +
+                    "var mine=d.getElementById('__pimet_vp');" +
+                    "var isDesk=!!(window.__pimetVpCfg&&window.__pimetVpCfg.mode==='desktop')||" + (desktopMode ? "true" : "false") + ";" +
+                    "if(isDesk){if(mine&&mine.parentNode)mine.parentNode.removeChild(mine);return;}" +
+                    "var ms=h?h.querySelectorAll('meta[name=\"viewport\"]'):[];" +
+                    "var orig=null;for(var i=0;i<ms.length;i++){if(ms[i]!==mine)orig=ms[i];}" +
+                    "var oc=orig?(orig.getAttribute('content')||''):'';" +
+                    "var vv=window.visualViewport;" +
+                    "var stuck=!!(vv&&Math.abs(vv.scale-1)>0.06&&(mine||(orig&&/device-width/i.test(oc))));" +
+                    "if(stuck&&h){" +
+                    " var keep=oc.split(',').map(function(x){return x.trim();}).filter(function(x){" +
+                    "  var k=x.split('=')[0].trim().toLowerCase();return k==='viewport-fit'||k==='interactive-widget';});" +
+                    " var rst='width=device-width,initial-scale=1.0001,minimum-scale=1.0001,maximum-scale=1.0001';" +
+                    " if(keep.length)rst+=','+keep.join(',');" +
+                    " if(!mine){mine=d.createElement('meta');mine.id='__pimet_vp';mine.setAttribute('name','viewport');}" +
+                    " mine.setAttribute('content',rst);" +
+                    " if(mine.parentNode)mine.parentNode.removeChild(mine);" +
+                    " h.appendChild(mine);" +
+                    " void(d.documentElement&&d.documentElement.offsetWidth);" +
+                    " setTimeout(function(){try{" +
+                    "  if(window.__pimetZoomVp)return;" +
+                    "  var m=d.getElementById('__pimet_vp');" +
+                    "  if(m&&m.parentNode)m.parentNode.removeChild(m);" +
+                    " }catch(e){}},60);" +
+                    "}else if(mine&&mine.parentNode){" +
+                    " mine.parentNode.removeChild(mine);" +
+                    "}" +
+                    "}catch(e){}})();";
+            webView.evaluateJavascript(js, null);
             return;
         }
         float density = webView.getResources().getDisplayMetrics().density;
@@ -246,7 +296,12 @@ public final class WebPinchZoom {
         String s = String.format(Locale.US, "%.4f", scale);
         String vp = "width=" + layoutW + ",initial-scale=" + s + ",minimum-scale=" + s
                 + ",maximum-scale=" + s + ",user-scalable=no";
-        webView.evaluateJavascript("window.__pimetZoomVp='" + vp + "';" + FIX_JS, null);
+        String overflowCss = desktopMode ? ""
+                : (rounded > 100
+                        ? "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}img,video,svg,canvas{max-width:100%!important;}"
+                        : "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}");
+        webView.evaluateJavascript("window.__pimetZoomVp=" + org.json.JSONObject.quote(vp)
+                + ";window.__pimetZoomStyle=" + org.json.JSONObject.quote(overflowCss) + ";" + FIX_JS, null);
     }
 
     public static boolean isLocal(String url) {
@@ -318,7 +373,7 @@ public final class WebPinchZoom {
         lastApplyAt = System.currentTimeMillis();
         if (pct == lastAppliedPct) return;
         lastAppliedPct = pct;
-        applyPct(webView, pct);
+        applyPct(webView, pct, isDesktop(webView.getUrl()));
     }
 
     private void commit() {
@@ -333,7 +388,7 @@ public final class WebPinchZoom {
         if (store != null) store.set(webView.getUrl(), pct);
         else PiMetConfig.setWebZoom(webView.getContext(), pct);
         lastAppliedPct = pct;
-        applyPct(webView, pct);
+        applyPct(webView, pct, isDesktop(webView.getUrl()));
         showIndicator(pct);
         if (listener != null) listener.onZoomChanged(pct, true);
         handler.removeCallbacks(hideIndicator);

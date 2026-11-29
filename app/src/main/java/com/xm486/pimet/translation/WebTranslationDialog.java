@@ -36,7 +36,21 @@ import java.util.Map;
  */
 public class WebTranslationDialog {
 
+    public interface RemoteHost {
+        String getUrl();
+        void onRestore();
+        void onRefresh();
+    }
+
     public static void show(Context context, WebView webView) {
+        showInternal(context, webView, null);
+    }
+
+    public static void show(Context context, RemoteHost remoteHost) {
+        showInternal(context, null, remoteHost);
+    }
+
+    private static void showInternal(Context context, WebView webView, RemoteHost remoteHost) {
         if (context == null) return;
         final ThemeManager.ThemePalette palette = ThemeManager.getEffectivePalette(context);
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
@@ -242,7 +256,8 @@ public class WebTranslationDialog {
 
         // ---- 站点规则
         root.addView(section(context, palette, "站点规则"));
-        final String host = webView != null ? TranslationSites.hostOf(webView.getUrl()) : null;
+        final String curUrl = webView != null ? webView.getUrl() : (remoteHost != null ? remoteHost.getUrl() : null);
+        final String host = TranslationSites.hostOf(curUrl);
         RadioGroup siteGroup = new RadioGroup(context);
         siteGroup.setOrientation(LinearLayout.VERTICAL);
         final RadioButton rbSiteDefault = createRadioButton(context, palette, "默认（手动点「译」）");
@@ -376,7 +391,8 @@ public class WebTranslationDialog {
         });
 
         btnRestore.setOnClickListener(v -> {
-            if (webView != null) webView.evaluateJavascript("if (window.__pimet_restore) window.__pimet_restore();", null);
+            if (remoteHost != null) remoteHost.onRestore();
+            else if (webView != null) webView.evaluateJavascript("if (window.__pimet_restore) window.__pimet_restore();", null);
             dialog.dismiss();
             Toast.makeText(context, "已还原网页原文", Toast.LENGTH_SHORT).show();
         });
@@ -399,6 +415,16 @@ public class WebTranslationDialog {
                 TranslationSites.setRule(context, host, siteRule);
             }
             dialog.dismiss();
+            if (remoteHost != null) {
+                if (siteRule == TranslationSites.RULE_NEVER) {
+                    remoteHost.onRestore();
+                    Toast.makeText(context, "已保存：此网站不再翻译", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(context, "已保存，正在重新翻译...", Toast.LENGTH_SHORT).show();
+                    remoteHost.onRefresh();
+                }
+                return;
+            }
             if (webView == null) return;
             if (siteRule == TranslationSites.RULE_NEVER) {
                 webView.evaluateJavascript("if (window.__pimet_restore) window.__pimet_restore();", null);

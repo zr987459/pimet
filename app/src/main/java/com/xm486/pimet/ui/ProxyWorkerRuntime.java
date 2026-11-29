@@ -54,6 +54,8 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
+import com.xm486.pimet.translation.TranslationScript;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -197,6 +199,13 @@ public final class ProxyWorkerRuntime {
         final boolean isMainFrame;
         volatile String url;
         volatile JavaScriptReplyProxy replyProxy;
+        volatile int transDone;
+        volatile int transTotal;
+        volatile int transFailed;
+        volatile int transPending;
+        volatile boolean transActive;
+        volatile boolean transStarted;
+        volatile String lastError = "";
 
         FrameSession(String frameId, boolean isMainFrame, String url, JavaScriptReplyProxy replyProxy) {
             this.frameId = frameId;
@@ -251,10 +260,47 @@ public final class ProxyWorkerRuntime {
         ScriptHandler frameDocStartHandler;
         String lastAppliedEnvKey;
 
+        // 远程容器网页翻译状态
+        volatile boolean translated = false;
+        volatile boolean translatingAllFrames = false;
+        volatile String transMode = "replace";
+        volatile boolean transAuto = false;
+        volatile int transBatchMax = 15;
+        volatile int transCharMax = 1800;
+        volatile String transAccent = "#58A6FF";
+        volatile String transBg = "#161B22";
+        volatile String transBorder = "#30363D";
+        volatile String transText = "#C9D1D9";
+        volatile int mainTransDone = 0;
+        volatile int mainTransTotal = 0;
+        volatile int mainTransFailed = 0;
+        volatile int mainTransPending = 0;
+        volatile boolean mainTransActive = false;
+        volatile boolean mainTransHasDomIframes = false;
+        volatile String mainTransError = "";
+
         WorkerTab(String id, boolean pi, boolean desktop) {
             this.id = id;
             this.pi = pi;
             this.desktop = desktop;
+        }
+
+        boolean hasNonMainFrames() {
+            if (mainTransHasDomIframes) return true;
+            for (FrameSession fs : frames.values()) {
+                if (fs != null && !fs.isMainFrame) return true;
+            }
+            return false;
+        }
+
+        void resetMainTransStats() {
+            mainTransDone = 0;
+            mainTransTotal = 0;
+            mainTransFailed = 0;
+            mainTransPending = 0;
+            mainTransActive = false;
+            mainTransHasDomIframes = false;
+            mainTransError = "";
         }
     }
 
@@ -767,6 +813,18 @@ public final class ProxyWorkerRuntime {
             return err("工作进程中没有标签 " + tabSpec + "（容器 " + containerId + "）");
         }
         curReq.get().tab = tab;
+        switch (action) {
+            case "trans_start":
+                return doTransStart(tab, req);
+            case "trans_restore":
+                return doTransRestore(tab);
+            case "trans_retry":
+                return doTransRetry(tab);
+            case "trans_batch_result":
+                return doTransBatchResult(tab, req);
+            default:
+                break;
+        }
         acquire(tab.opLock, tab);
         try {
             JSONObject out = doTabAction(tab, action, req);
@@ -1044,7 +1102,7 @@ public final class ProxyWorkerRuntime {
                         String u = one.url;
                         if (u != null && !u.startsWith("about:")) {
                             one.web.getSettings().setTextZoom(100);
-                            WebPinchZoom.applyPercent(one.web, pct);
+                            WebPinchZoom.applyPercent(one.web, pct, effectiveDesktopOf(one));
                         }
                     }
                     return null;
@@ -1062,7 +1120,7 @@ public final class ProxyWorkerRuntime {
                     String u = t.url;
                     if (u != null && !u.startsWith("about:")) {
                         t.web.getSettings().setTextZoom(100);
-                        WebPinchZoom.applyPercent(t.web, pct);
+                        WebPinchZoom.applyPercent(t.web, pct, effectiveDesktopOf(t));
                     }
                 }
                 return null;
@@ -1860,6 +1918,9 @@ public final class ProxyWorkerRuntime {
                 t.url = url != null ? url : "";
                 t.canGoBack = view.canGoBack();
                 t.canGoForward = view.canGoForward();
+                t.translated = false;
+                t.translatingAllFrames = false;
+                t.resetMainTransStats();
                 applySiteSettings(t, url, false);
                 for (Iterator<Map.Entry<String, FrameSession>> it = t.frames.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, FrameSession> e = it.next();
@@ -1889,7 +1950,7 @@ public final class ProxyWorkerRuntime {
                 }
                 injectUiCss(t, view);
                 reportHistoryToMain(t.url, t.title);
-                reportTabStateToMain(t);
+                reportTabStateToMain(t, true);
             }
 
             @Override
@@ -2152,7 +2213,8 @@ public final class ProxyWorkerRuntime {
         try {
             isolatedGm = scriptMgr.buildIsolatedRuntime();
         } catch (Throwable ignored) {}
-        if (isolatedGm == null || isolatedGm.isEmpty()) return;
+        String mainTrans = TranslationScript.buildMainRuntime();
+        String subframeTrans = TranslationScript.buildSubframeRuntime();
 
         String js = String.join("\n",
                 "(function(){",
@@ -2162,6 +2224,7 @@ public final class ProxyWorkerRuntime {
                 "  if (!pm) return;",
                 "  var SECRET = " + JSONObject.quote(t.frameSecret) + ";",
                 "  var APPS_PREFIX = " + JSONObject.quote(appsUrlPrefix()) + ";",
+                "  var IS_TOP = (W === W.top);",
                 "  var FRAME_ID = 'f_' + Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);",
                 "  var href = ''; try { href = String((W.location && W.location.href) || ''); } catch (e) {}",
                 "  var isAppsPage = !!(APPS_PREFIX && href.indexOf(APPS_PREFIX) === 0);",
@@ -2173,13 +2236,34 @@ public final class ProxyWorkerRuntime {
                 "      pm.postMessage(JSON.stringify(obj));",
                 "    } catch (e) {}",
                 "  }",
-                "  var gmCtrl = null;",
-                "  try { if (!isAppsPage) gmCtrl = (" + isolatedGm + ")(postFrame); } catch (e) {}",
+                "  var transCtrl = !isAppsPage ? (function(){",
+                "    var ctrl = null;",
+                "    try { ctrl = (IS_TOP ? (" + mainTrans + ") : (" + subframeTrans + "))(postFrame); } catch (e) {}",
+                "    return {",
+                "      onMessage: function(msg) {",
+                "        if (!ctrl || !msg) return;",
+                "        if (IS_TOP && msg.type === 'trans_summary') { ctrl.applySummary(msg); return; }",
+                "        if (msg.type === 'trans_start') { ctrl.start(msg); return; }",
+                "        if (msg.type === 'trans_restore') { ctrl.restore(true); return; }",
+                "        if (msg.type === 'trans_retry') { ctrl.retry(); return; }",
+                "        if (msg.type === 'trans_batch_result') {",
+                "          ctrl.receiveBatch(msg.batchId, msg.translationsJson, !!msg.isError, msg.errMsg || '');",
+                "        }",
+                "      }",
+                "    };",
+                "  })() : null;",
+                (isolatedGm != null && !isolatedGm.isEmpty()
+                        ? "  var gmCtrl = null; try { if (!isAppsPage) gmCtrl = (" + isolatedGm + ")(postFrame); } catch (e) {}"
+                        : "  var gmCtrl = null;"),
                 "  pm.addEventListener('message', function(ev) {",
                 "    var msg; try { msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data; } catch (e) { return; }",
                 "    if (!msg || typeof msg !== 'object') return;",
                 "    if ((msg.type === 'gm_cb' || msg.type === 'gm_menu') && gmCtrl) {",
                 "      try { gmCtrl.onMessage(msg); } catch (e) {}",
+                "      return;",
+                "    }",
+                "    if (msg.type === 'trans_summary' || msg.type === 'trans_start' || msg.type === 'trans_restore' || msg.type === 'trans_retry' || msg.type === 'trans_batch_result') {",
+                "      if (transCtrl) { try { transCtrl.onMessage(msg); } catch (e) {} }",
                 "    }",
                 "  });",
                 "  postFrame({ type: 'hello', url: href });",
@@ -2188,7 +2272,7 @@ public final class ProxyWorkerRuntime {
         try {
             t.frameDocStartHandler = WebViewCompat.addDocumentStartJavaScript(w, js, Collections.singleton("*"));
         } catch (Throwable e) {
-            Log.w(TAG, "addDocumentStartJavaScript (worker gm) failed", e);
+            Log.w(TAG, "addDocumentStartJavaScript (worker frame) failed", e);
         }
     }
 
@@ -2209,15 +2293,175 @@ public final class ProxyWorkerRuntime {
         if (frameId.isEmpty()) return;
         String type = msg.optString("type", "");
         if ("hello".equals(type)) {
+            String fUrl = msg.optString("url", "");
             if (isMainFrame) {
                 for (Iterator<Map.Entry<String, FrameSession>> it = t.frames.entrySet().iterator(); it.hasNext(); ) {
                     if (!frameId.equals(it.next().getKey())) it.remove();
                 }
+                t.translatingAllFrames = false;
+                t.translated = false;
+                t.resetMainTransStats();
             } else if (!t.frames.containsKey(frameId) && t.frames.size() >= MAX_FRAME_SESSIONS) {
                 return;
             }
-            t.frames.put(frameId, new FrameSession(frameId, isMainFrame, msg.optString("url", ""), replyProxy));
+            FrameSession fs = new FrameSession(frameId, isMainFrame, fUrl, replyProxy);
+            t.frames.put(frameId, fs);
+            if (!isMainFrame && t.translatingAllFrames) {
+                sendTransStartToFrame(t, fs);
+                updateAggregatedTranslationUi(t);
+            }
             return;
+        }
+
+        switch (type) {
+            case "trans_batch": {
+                FrameSession fs = t.frames.get(frameId);
+                if (fs == null) return;
+                fs.replyProxy = replyProxy;
+                JSONArray texts = msg.optJSONArray("texts");
+                if (texts == null) return;
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_batch");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                    payload.put("batchId", msg.optString("batchId", ""));
+                    payload.put("texts", texts);
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                return;
+            }
+            case "trans_main_state": {
+                if (!isMainFrame) return;
+                FrameSession fs = t.frames.get(frameId);
+                if (fs != null) fs.replyProxy = replyProxy;
+                boolean tr = msg.optBoolean("translated", false);
+                t.translated = tr;
+                if (!tr) {
+                    t.translatingAllFrames = false;
+                    t.resetMainTransStats();
+                    restoreTabSubframes(t);
+                }
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_main_state");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                    payload.put("translated", tr);
+                    payload.put("done", msg.optInt("done", 0));
+                    payload.put("total", msg.optInt("total", 0));
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                reportTabStateToMain(t);
+                return;
+            }
+            case "trans_main_progress": {
+                if (!isMainFrame) return;
+                FrameSession fs = t.frames.get(frameId);
+                if (fs != null) fs.replyProxy = replyProxy;
+                t.mainTransDone = Math.max(0, msg.optInt("done", 0));
+                t.mainTransTotal = Math.max(0, msg.optInt("total", 0));
+                t.mainTransFailed = Math.max(0, msg.optInt("failed", 0));
+                t.mainTransActive = msg.optBoolean("active", false);
+                t.mainTransPending = Math.max(0, msg.optInt("pending", 0));
+                t.mainTransHasDomIframes = msg.optBoolean("hasDomIframes", false);
+                t.mainTransError = msg.optString("lastError", "");
+                updateAggregatedTranslationUi(t);
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_main_progress");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                    payload.put("done", t.mainTransDone);
+                    payload.put("total", t.mainTransTotal);
+                    payload.put("failed", t.mainTransFailed);
+                    payload.put("active", t.mainTransActive);
+                    payload.put("pending", t.mainTransPending);
+                    payload.put("lastError", t.mainTransError);
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                return;
+            }
+            case "trans_main_init_result": {
+                if (!isMainFrame) return;
+                FrameSession fs = t.frames.get(frameId);
+                if (fs != null) fs.replyProxy = replyProxy;
+                String status = msg.optString("status", "");
+                if ("zh".equals(status) && !t.hasNonMainFrames()) {
+                    t.translatingAllFrames = false;
+                    t.translated = false;
+                }
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_main_init_result");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                    payload.put("status", status);
+                    payload.put("auto", msg.optBoolean("auto", false));
+                    payload.put("hasSubframes", t.hasNonMainFrames());
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                return;
+            }
+            case "trans_open_settings": {
+                if (!isMainFrame) return;
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_open_settings");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                    payload.put("url", nz(t.url));
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                return;
+            }
+            case "trans_main_retry": {
+                if (!isMainFrame) return;
+                retryTabSubframes(t);
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("event", "trans_main_retry");
+                    payload.put("slot", slot);
+                    payload.put("containerId", containerId);
+                    payload.put("tabId", t.id);
+                    payload.put("frameId", frameId);
+                    payload.put("navSeq", t.navSeq);
+                } catch (Throwable ignored) { return; }
+                postWorkerEventAsync(payload);
+                return;
+            }
+            case "trans_state": {
+                if (isMainFrame) return;
+                FrameSession fs = t.frames.get(frameId);
+                if (fs == null) return;
+                fs.replyProxy = replyProxy;
+                fs.transDone = Math.max(0, msg.optInt("done", 0));
+                fs.transTotal = Math.max(0, msg.optInt("total", 0));
+                fs.transFailed = Math.max(0, msg.optInt("failed", 0));
+                fs.transActive = msg.optBoolean("active", false);
+                fs.transPending = Math.max(0, msg.optInt("pending", 0));
+                fs.lastError = msg.optString("lastError", "");
+                fs.transStarted = true;
+                updateAggregatedTranslationUi(t);
+                return;
+            }
+            default:
+                break;
         }
         if (!"gm_call".equals(type)) return;
 
@@ -2308,6 +2552,203 @@ public final class ProxyWorkerRuntime {
             default:
                 break;
         }
+    }
+
+    private void sendTransStartToFrame(WorkerTab t, FrameSession fs) {
+        if (t == null || t.closed || fs == null || fs.replyProxy == null) return;
+        try {
+            String payload = new JSONObject()
+                    .put("type", "trans_start")
+                    .put("mode", t.transMode)
+                    .put("auto", t.transAuto)
+                    .put("batchMax", t.transBatchMax)
+                    .put("charMax", t.transCharMax)
+                    .put("accent", t.transAccent)
+                    .put("bg", t.transBg)
+                    .put("border", t.transBorder)
+                    .put("text", t.transText)
+                    .put("hasSubframes", t.hasNonMainFrames())
+                    .toString();
+            fs.replyProxy.postMessage(payload);
+        } catch (Throwable ignored) {}
+    }
+
+    private void restoreTabSubframes(WorkerTab t) {
+        if (t == null) return;
+        for (FrameSession fs : t.frames.values()) {
+            if (fs == null || fs.isMainFrame || fs.replyProxy == null) continue;
+            fs.transDone = 0;
+            fs.transTotal = 0;
+            fs.transFailed = 0;
+            fs.transActive = false;
+            fs.transPending = 0;
+            fs.transStarted = false;
+            fs.lastError = "";
+            try {
+                fs.replyProxy.postMessage("{\"type\":\"trans_restore\"}");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void retryTabSubframes(WorkerTab t) {
+        if (t == null) return;
+        for (FrameSession fs : t.frames.values()) {
+            if (fs == null || fs.isMainFrame || fs.replyProxy == null) continue;
+            try {
+                fs.replyProxy.postMessage("{\"type\":\"trans_retry\"}");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void updateAggregatedTranslationUi(WorkerTab t) {
+        if (t == null || t.closed || (!t.translatingAllFrames && !t.translated)) return;
+        int done = t.mainTransDone;
+        int total = t.mainTransTotal;
+        int failed = t.mainTransFailed;
+        boolean activeFlag = t.mainTransActive;
+        int pending = t.mainTransPending;
+        String lastError = t.mainTransError != null ? t.mainTransError : "";
+
+        int subframeCount = 0;
+        boolean anySubframeReported = false;
+        FrameSession mainFs = null;
+        for (FrameSession fs : t.frames.values()) {
+            if (fs == null) continue;
+            if (fs.isMainFrame) {
+                mainFs = fs;
+                continue;
+            }
+            subframeCount++;
+            if (fs.transStarted) anySubframeReported = true;
+            done += fs.transDone;
+            total += fs.transTotal;
+            failed += fs.transFailed;
+            pending += fs.transPending;
+            if (fs.transActive) activeFlag = true;
+            if (lastError.isEmpty() && fs.lastError != null && !fs.lastError.isEmpty()) {
+                lastError = fs.lastError;
+            }
+        }
+        boolean hasSubframes = subframeCount > 0 || t.mainTransHasDomIframes;
+        if (!hasSubframes || mainFs == null || mainFs.replyProxy == null) return;
+        try {
+            String summaryJson = new JSONObject()
+                    .put("type", "trans_summary")
+                    .put("done", done)
+                    .put("total", total)
+                    .put("failed", failed)
+                    .put("active", activeFlag)
+                    .put("pending", pending)
+                    .put("hasSubframes", true)
+                    .put("anySubframeReported", anySubframeReported)
+                    .put("lastError", lastError)
+                    .toString();
+            mainFs.replyProxy.postMessage(summaryJson);
+        } catch (Throwable ignored) {}
+    }
+
+    private JSONObject doTransStart(WorkerTab t, JSONObject req) throws Exception {
+        final String mode = req.optString("mode", "replace");
+        final boolean auto = req.optBoolean("auto", false);
+        final int batchMax = Math.max(1, req.optInt("batchMax", 15));
+        final int charMax = Math.max(200, req.optInt("charMax", 1800));
+        final String accent = req.optString("accent", "#58A6FF");
+        final String bg = req.optString("bg", "#161B22");
+        final String border = req.optString("border", "#30363D");
+        final String text = req.optString("text", "#C9D1D9");
+        return onMain(() -> {
+            if (t.closed || t.web == null) return err("标签已关闭");
+            t.transMode = mode;
+            t.transAuto = auto;
+            t.transBatchMax = batchMax;
+            t.transCharMax = charMax;
+            t.transAccent = accent;
+            t.transBg = bg;
+            t.transBorder = border;
+            t.transText = text;
+            t.translatingAllFrames = true;
+            t.translated = true;
+            t.resetMainTransStats();
+
+            FrameSession mainFs = null;
+            for (FrameSession fs : t.frames.values()) {
+                if (fs == null) continue;
+                if (fs.isMainFrame) mainFs = fs;
+                else sendTransStartToFrame(t, fs);
+            }
+            if (mainFs == null || mainFs.replyProxy == null) {
+                t.translatingAllFrames = false;
+                t.translated = false;
+                return err("页面还没加载完成");
+            }
+            sendTransStartToFrame(t, mainFs);
+            updateAggregatedTranslationUi(t);
+            reportTabStateToMain(t);
+            return ok().put("tab", t.id).put("translated", true);
+        }, 4000L);
+    }
+
+    private JSONObject doTransRestore(WorkerTab t) throws Exception {
+        return onMain(() -> {
+            if (t.closed) return ok().put("tab", t.id).put("translated", false);
+            t.translatingAllFrames = false;
+            t.translated = false;
+            t.resetMainTransStats();
+            for (FrameSession fs : t.frames.values()) {
+                if (fs == null || fs.replyProxy == null) continue;
+                fs.transDone = 0;
+                fs.transTotal = 0;
+                fs.transFailed = 0;
+                fs.transActive = false;
+                fs.transPending = 0;
+                fs.transStarted = false;
+                fs.lastError = "";
+                try {
+                    fs.replyProxy.postMessage("{\"type\":\"trans_restore\"}");
+                } catch (Throwable ignored) {}
+            }
+            reportTabStateToMain(t);
+            return ok().put("tab", t.id).put("translated", false);
+        }, 4000L);
+    }
+
+    private JSONObject doTransRetry(WorkerTab t) throws Exception {
+        return onMain(() -> {
+            if (t.closed) return ok();
+            for (FrameSession fs : t.frames.values()) {
+                if (fs == null || fs.replyProxy == null) continue;
+                try {
+                    fs.replyProxy.postMessage("{\"type\":\"trans_retry\"}");
+                } catch (Throwable ignored) {}
+            }
+            return ok().put("tab", t.id);
+        }, 4000L);
+    }
+
+    private JSONObject doTransBatchResult(WorkerTab t, JSONObject req) throws Exception {
+        final String frameId = req.optString("frameId", "");
+        final int navSeq = req.optInt("navSeq", -1);
+        final String batchId = req.optString("batchId", "");
+        final String translationsJson = req.optString("translationsJson", "[]");
+        final boolean isError = req.optBoolean("isError", false);
+        final String errMsg = req.optString("errMsg", "");
+        main.post(() -> {
+            if (t.closed || t.web == null) return;
+            if (navSeq >= 0 && navSeq != t.navSeq) return;
+            FrameSession fs = t.frames.get(frameId);
+            if (fs == null || fs.replyProxy == null) return;
+            try {
+                String payload = new JSONObject()
+                        .put("type", "trans_batch_result")
+                        .put("batchId", batchId)
+                        .put("translationsJson", translationsJson)
+                        .put("isError", isError)
+                        .put("errMsg", errMsg)
+                        .toString();
+                fs.replyProxy.postMessage(payload);
+            } catch (Throwable ignored) {}
+        });
+        return ok().put("tab", t.id);
     }
 
     private void deliverGm(WorkerTab t, String callId, JSONObject res) {
@@ -2555,6 +2996,10 @@ public final class ProxyWorkerRuntime {
     }
 
     private void reportTabStateToMain(WorkerTab t) {
+        reportTabStateToMain(t, false);
+    }
+
+    private void reportTabStateToMain(WorkerTab t, boolean pageFinished) {
         if (closed.get() || mainCallbackPort <= 0 || t == null || t.closed) return;
         if (Looper.myLooper() == Looper.getMainLooper() && t.web != null) {
             try {
@@ -2575,6 +3020,9 @@ public final class ProxyWorkerRuntime {
             payload.put("canGoBack", t.canGoBack);
             payload.put("canGoForward", t.canGoForward);
             payload.put("desktop", effectiveDesktopOf(t));
+            payload.put("translated", t.translated);
+            payload.put("navSeq", t.navSeq);
+            if (pageFinished) payload.put("pageFinished", true);
         } catch (Throwable ignored) {
             return;
         }

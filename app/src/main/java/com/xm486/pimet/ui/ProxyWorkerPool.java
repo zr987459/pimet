@@ -818,6 +818,7 @@ public final class ProxyWorkerPool {
                 o.put("desktop", desk);
                 o.put("viewport", ContainerEnv.viewportWidth(desk) + "x" + ContainerEnv.viewportHeight(desk));
             }
+            if (ev.has("translated")) o.put("translated", ev.optBoolean("translated", false));
             o.put("container", slot.boundContainerId);
             o.put("containerLabel", slot.boundLabel);
             o.put("remote", true);
@@ -841,6 +842,17 @@ public final class ProxyWorkerPool {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    public void setTabTranslated(String tabId, boolean translated) {
+        if (tabId == null || tabId.isEmpty()) return;
+        JSONObject prev = cachedTabMeta.get(tabId);
+        if (prev == null) return;
+        try {
+            JSONObject o = new JSONObject(prev.toString());
+            o.put("translated", translated);
+            cachedTabMeta.put(tabId, o);
+        } catch (Throwable ignored) {}
     }
 
     // ------------------------------------------------------------------ SurfaceControlViewHost 跨进程控制信令
