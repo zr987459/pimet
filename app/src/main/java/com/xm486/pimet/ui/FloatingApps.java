@@ -38,6 +38,7 @@ import android.util.TypedValue;
 import android.view.Display;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MotionEvent;
@@ -48,6 +49,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
@@ -82,6 +84,8 @@ import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.xm486.pimet.AttachmentPickerActivity;
 import com.xm486.pimet.PiBrowserActivity;
 import com.xm486.pimet.ThemeManager;
@@ -90,13 +94,16 @@ import com.xm486.pimet.proot.ProotManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -806,8 +813,8 @@ public final class FloatingApps {
         dualPiBtn.setContentDescription("回到 PiMet 工作台");
         dualPiBtn.setOnClickListener(v -> openWorkbench());
         dualPiBtn.setOnLongClickListener(v -> {
-            if (web != null) showAskPiMenu(v);
-            else openWorkbench();
+            try { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+            showPiTakeoverChatSheet();
             return true;
         });
         LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(88), dp(36));
@@ -8316,92 +8323,336 @@ public final class FloatingApps {
     }
 
     private void showUiMenu(View anchor) {
-        if (host == null) return;
+        if (host == null || host.isFinishing()) return;
         hideIme();
-        PopupMenu pm = new PopupMenu(host, anchor != null ? anchor : menuBtn);
-        Menu m = pm.getMenu();
-        String u = currentUrl();
-        boolean webPage = u.startsWith("http://") || u.startsWith("https://");
-        final List<JSONObject> byItem = new ArrayList<>();
-        int group = 0;
-        boolean hasSettings = false;
-        List<JSONObject> items = new ArrayList<>();
-        JSONArray a = menuItemsCfg();
-        for (int i = 0; i < a.length(); i++) {
-            JSONObject it = a.optJSONObject(i);
-            if (it == null) {
-                String s = a.optString(i, "");
-                if (s.isEmpty()) continue;
-                try { it = new JSONObject().put("id", s); } catch (Throwable e) { continue; }
+        final String u = currentUrl();
+        final boolean webPage = u.startsWith("http://") || u.startsWith("https://");
+        final boolean translated = activeRemoteTabId != null
+                ? (activeRemoteMeta() != null && activeRemoteMeta().optBoolean("translated", false))
+                : (active != null && active.translated);
+        final boolean desktop = activeRemoteTabId != null ? remoteIsDesktop() : (active != null && active.desktop);
+        final boolean bookmarked = webPage && isBookmarked(u);
+        final String curContainer = activeRemoteTabId != null
+                ? (activeRemoteMeta() != null ? activeRemoteMeta().optString("container", ContainerManager.DEFAULT) : ContainerManager.DEFAULT)
+                : (active != null && active.container != null ? active.container : ContainerManager.DEFAULT);
+        final String curContainerLbl = containerLabel(curContainer);
+        final int curZoom = zoomPercent();
+
+        final BottomSheetDialog sheet = new BottomSheetDialog(host);
+        final boolean dark = cDark;
+        final int sheetBg = dark ? 0xFF141923 : 0xFFFFFFFF;
+        final int tileBg = dark ? 0xFF1E2636 : 0xFFF3F5F9;
+        final int tileFg = dark ? 0xFFE2E8F0 : 0xFF1E293B;
+        final int tileSubFg = dark ? 0xFF94A3B8 : 0xFF64748B;
+        final int activeBg = dark ? 0xFF1E3A8A : 0xFFDBEAFE;
+        final int activeBorder = dark ? 0xFF3B82F6 : 0xFF93C5FD;
+        final int activeFg = dark ? 0xFF93C5FD : 0xFF1D4ED8;
+        final int handleColor = dark ? 0xFF334155 : 0xFFCBD5E1;
+        final int dividerColor = dark ? 0xFF232C3D : 0xFFE8ECF2;
+
+        LinearLayout rootSheet = new LinearLayout(host);
+        rootSheet.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable sheetBgDr = new GradientDrawable();
+        sheetBgDr.setColor(sheetBg);
+        sheetBgDr.setCornerRadii(new float[]{dp(22), dp(22), dp(22), dp(22), 0, 0, 0, 0});
+        rootSheet.setBackground(sheetBgDr);
+        rootSheet.setPadding(dp(14), dp(10), dp(14), dp(16));
+
+        View handle = new View(host);
+        GradientDrawable hd = new GradientDrawable();
+        hd.setColor(handleColor);
+        hd.setCornerRadius(dp(2));
+        handle.setBackground(hd);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(36), dp(4));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hlp.bottomMargin = dp(14);
+        rootSheet.addView(handle, hlp);
+
+        final class TileSpec {
+            final int iconRes;
+            final String label;
+            final String sub;
+            final boolean activeFlag;
+            final boolean enabled;
+            final Runnable onClick;
+            final Runnable onLongClick;
+
+            TileSpec(int iconRes, String label, String sub, boolean activeFlag, boolean enabled,
+                     Runnable onClick, Runnable onLongClick) {
+                this.iconRes = iconRes;
+                this.label = label;
+                this.sub = sub;
+                this.activeFlag = activeFlag;
+                this.enabled = enabled;
+                this.onClick = onClick;
+                this.onLongClick = onLongClick;
             }
-            items.add(it);
         }
-        items.addAll(panelItems("menu"));
-        java.util.Set<String> present = new java.util.HashSet<>();
-        for (JSONObject it : items) if (!it.has("action")) present.add(BrowserCustomizer.builtinId(it.optString("id")) != null ? BrowserCustomizer.builtinId(it.optString("id")) : it.optString("id"));
-        hasSettings = present.contains("settings");
-        // ui.json 表达不了的 App 自带功能（书签、Pi 开关、回工作台…）固定放在最后一组，配置怎么改都还能找到
-        try {
-            items.add(new JSONObject().put("type", "divider"));
-            for (String x : new String[]{"bookmark", "shortcut", "bookmarks", "pistop", "piweb", "workbench", "ball"}) {
-                if (!present.contains(x)) items.add(new JSONObject().put("id", x));
-            }
-            if (!hasSettings) items.add(new JSONObject().put("id", "settings"));
-            if (!present.contains("close")) items.add(new JSONObject().put("id", "close"));
-        } catch (Throwable ignored) {}
-        for (JSONObject it : items) {
-            if ("divider".equals(it.optString("type")) || "divider".equals(it.optString("id"))) {
-                group++;
-                continue;
-            }
-            if (it.optBoolean("hidden", false)) continue;
-            String id = it.has("action") ? "" : it.optString("id", "");
-            String title = it.optString("label", "");
-            boolean enabled = true, checkable = false, checked = false, show = true;
-            switch (id) {
-                case "forward": enabled = activeRemoteTabId != null ? remoteCanGoForward() : (web != null && web.canGoForward()); break;
-                case "back": enabled = activeRemoteTabId != null ? remoteCanGoBack() : (web != null && web.canGoBack()); break;
-                case "bookmark": title = isBookmarked(u) ? "★ 已加书签（点按移除）" : "☆ 添加书签"; enabled = webPage; break;
-                case "shortcut": enabled = activeRemoteTabId == null && !isHomeUrl(u) && (webPage || isTrusted(u)); break;
-                case "translate": {
-                    boolean remTr = activeRemoteTabId != null && activeRemoteMeta() != null && activeRemoteMeta().optBoolean("translated", false);
-                    boolean locTr = activeRemoteTabId == null && active != null && active.translated;
-                    if (title.isEmpty()) title = (remTr || locTr) ? "显示原文" : "网页翻译";
-                    enabled = webPage;
-                    break;
+
+        List<TileSpec> tiles = new ArrayList<>();
+        // Row 1: 主页, 刷新, 网页翻译(长按打开翻译设置), 桌面模式
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_house, "主页", null, false, true,
+                () -> runBuiltin("home", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_refresh, "刷新", null, false, true,
+                () -> runBuiltin("reload", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_globe,
+                translated ? "显示原文" : "网页翻译", null, translated, webPage,
+                () -> runBuiltin("translate", active, anchor, null),
+                () -> {
+                    if (host != null) {
+                        if (activeRemoteTabId != null) {
+                            openRemoteTranslationDialog(activeRemoteTabId);
+                        } else if (web != null) {
+                            try { com.xm486.pimet.translation.WebTranslationDialog.show(host, web); } catch (Throwable ignored) {}
+                        }
+                    }
+                }));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_monitor, "桌面模式",
+                desktop ? "已开启" : null, desktop, true,
+                () -> runBuiltin("desktop", active, anchor, null), null));
+
+        // Row 2: 书签, 历史, 下载, 容器(显示当前容器)
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_book, "书签", null, false, true,
+                () -> runBuiltin("bookmarks", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_timer, "历史", null, false, true,
+                () -> runBuiltin("history", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_download, "下载", null, false, true,
+                () -> runBuiltin("downloads", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_container, "容器",
+                curContainerLbl, false, true,
+                () -> runBuiltin("containers", active, anchor, null), null));
+
+        // Row 3: 脚本管理, 字体缩放, 清除数据, 设置
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_puzzle, "脚本管理", null, false, true,
+                () -> runBuiltin("scripts", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_ruler, "字体缩放",
+                curZoom + "%", false, true,
+                () -> runBuiltin("zoom", active, anchor, null), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_eraser, "清除数据", null, false, true,
+                () -> showClearDataDialog(curContainer), null));
+        tiles.add(new TileSpec(com.xm486.pimet.R.drawable.ic_settings, "设置", null, false, true,
+                () -> runBuiltin("settings", active, anchor, null), null));
+
+        for (int r = 0; r < 3; r++) {
+            LinearLayout row = new LinearLayout(host);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (r > 0) rlp.topMargin = dp(8);
+            for (int c = 0; c < 4; c++) {
+                final TileSpec ts = tiles.get(r * 4 + c);
+                LinearLayout tile = new LinearLayout(host);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setGravity(Gravity.CENTER);
+                tile.setPadding(dp(4), dp(12), dp(4), dp(10));
+                tile.setMinimumHeight(dp(74));
+                GradientDrawable tb = new GradientDrawable();
+                tb.setCornerRadius(dp(14));
+                tb.setColor(ts.activeFlag ? activeBg : tileBg);
+                if (ts.activeFlag) tb.setStroke(Math.max(1, dp(1)), activeBorder);
+                tile.setBackground(tb);
+                tile.setAlpha(ts.enabled ? 1f : 0.42f);
+
+                ImageView iv = new ImageView(host);
+                iv.setImageResource(ts.iconRes);
+                iv.setColorFilter(ts.activeFlag ? activeFg : tileFg);
+                tile.addView(iv, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+                TextView tv = new TextView(host);
+                tv.setText(ts.label);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                tv.setTextColor(ts.activeFlag ? activeFg : tileFg);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                tv.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tvLp.topMargin = dp(6);
+                tile.addView(tv, tvLp);
+
+                if (ts.sub != null && !ts.sub.isEmpty()) {
+                    TextView sv = new TextView(host);
+                    sv.setText(ts.sub);
+                    sv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                    sv.setTextColor(ts.activeFlag ? activeFg : tileSubFg);
+                    sv.setSingleLine(true);
+                    sv.setEllipsize(TextUtils.TruncateAt.END);
+                    sv.setGravity(Gravity.CENTER);
+                    LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    svLp.topMargin = dp(1);
+                    tile.addView(sv, svLp);
                 }
-                case "desktop": checkable = true; checked = activeRemoteTabId != null ? remoteIsDesktop() : (active != null && active.desktop); break;
-                case "fullscreen": if (title.isEmpty()) title = fullscreen ? "退出全屏" : "全屏"; break;
-                case "share": case "copy": case "external": enabled = webPage; break;
-                case "pistop": show = lastPiTab() != null || sPiStopped; if (title.isEmpty()) title = sPiStopped ? "▶ 允许 Pi 操作浏览器" : "⏹ 停止 Pi 操作浏览器"; break;
-                case "ball": checkable = true; checked = ballEnabled(); break;
-                case "newtab_container": show = ContainerManager.supported(); break;
-                case "settings": if (title.isEmpty()) title = "⚙ 自定义"; break;
-                case "history": if (title.isEmpty()) title = "🕘 历史"; break;
-                case "close": if (title.isEmpty()) title = "关闭浏览器（关闭全部标签）"; break;
-                default: break;
+
+                tile.setOnClickListener(v -> {
+                    if (!ts.enabled) {
+                        Toast.makeText(ctx, "请先打开网页", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    sheet.dismiss();
+                    if (ts.onClick != null) ts.onClick.run();
+                });
+                if (ts.onLongClick != null) {
+                    tile.setOnLongClickListener(v -> {
+                        try { v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+                        sheet.dismiss();
+                        ts.onLongClick.run();
+                        return true;
+                    });
+                }
+
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                if (c > 0) tlp.leftMargin = dp(8);
+                row.addView(tile, tlp);
             }
-            if (!show) continue;
-            if (title.isEmpty()) {
-                String icon = it.optString("icon", "");
-                title = (icon.isEmpty() ? "" : icon + "  ") + itemLabel(it);
-            }
-            android.view.MenuItem mi = m.add(group, byItem.size() + 1, byItem.size(), title);
-            mi.setEnabled(enabled);
-            if (checkable) mi.setCheckable(true).setChecked(checked);
-            byItem.add(it);
+            rootSheet.addView(row, rlp);
         }
-        try {
-            if (Build.VERSION.SDK_INT >= 28) m.setGroupDividerEnabled(true);
-        } catch (Throwable ignored) {}
-        final View anc = anchor != null ? anchor : (isDualToolbar() && dualMenuBtnWrap != null ? dualMenuBtnWrap : menuBtn);
-        pm.setOnMenuItemClickListener(item -> {
-            int i = item.getItemId() - 1;
-            if (i < 0 || i >= byItem.size()) return false;
-            runItem(byItem.get(i), active, anc, null);
-            return true;
+
+        View sep = new View(host);
+        sep.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        sepLp.topMargin = dp(12);
+        sepLp.bottomMargin = dp(10);
+        rootSheet.addView(sep, sepLp);
+
+        LinearLayout pillRow = new LinearLayout(host);
+        pillRow.setOrientation(LinearLayout.HORIZONTAL);
+        pillRow.setGravity(Gravity.CENTER);
+
+        TextView favPill = new TextView(host);
+        favPill.setText(bookmarked ? "★ 已收藏本页" : "☆ 收藏本页");
+        favPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        favPill.setGravity(Gravity.CENTER);
+        favPill.setSingleLine(true);
+        favPill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable favBg = new GradientDrawable();
+        favBg.setCornerRadius(dp(18));
+        favBg.setColor(bookmarked ? activeBg : tileBg);
+        if (bookmarked) favBg.setStroke(Math.max(1, dp(1)), activeBorder);
+        favPill.setBackground(favBg);
+        favPill.setTextColor(bookmarked ? activeFg : tileFg);
+        favPill.setAlpha(webPage ? 1f : 0.42f);
+        favPill.setOnClickListener(v -> {
+            if (!webPage) {
+                Toast.makeText(ctx, "请先打开网页再收藏", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            sheet.dismiss();
+            toggleBookmark();
         });
-        pm.show();
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pillRow.addView(favPill, p1);
+
+        TextView copyPill = new TextView(host);
+        copyPill.setText("🔗 复制链接");
+        copyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        copyPill.setGravity(Gravity.CENTER);
+        copyPill.setSingleLine(true);
+        copyPill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable copyBg = new GradientDrawable();
+        copyBg.setCornerRadius(dp(18));
+        copyBg.setColor(tileBg);
+        copyPill.setBackground(copyBg);
+        copyPill.setTextColor(tileFg);
+        copyPill.setAlpha(webPage ? 1f : 0.42f);
+        copyPill.setOnClickListener(v -> {
+            if (!webPage) {
+                Toast.makeText(ctx, "当前没有可复制的网页链接", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            sheet.dismiss();
+            copyUrl();
+        });
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p2.leftMargin = dp(8);
+        pillRow.addView(copyPill, p2);
+
+        if (lastPiTab() != null || sPiStopped) {
+            TextView piStopPill = new TextView(host);
+            piStopPill.setText(sPiStopped ? "▶ 允许 Pi" : "⏹ 停止 Pi");
+            piStopPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            piStopPill.setGravity(Gravity.CENTER);
+            piStopPill.setSingleLine(true);
+            piStopPill.setPadding(dp(12), dp(8), dp(12), dp(8));
+            GradientDrawable psBg = new GradientDrawable();
+            psBg.setCornerRadius(dp(18));
+            psBg.setColor(sPiStopped ? activeBg : tileBg);
+            piStopPill.setBackground(psBg);
+            piStopPill.setTextColor(sPiStopped ? activeFg : tileFg);
+            piStopPill.setOnClickListener(v -> {
+                sheet.dismiss();
+                togglePiStopped();
+            });
+            LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p3.leftMargin = dp(8);
+            pillRow.addView(piStopPill, p3);
+        }
+
+        rootSheet.addView(pillRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final int baseBottomPad = dp(16);
+        ViewCompat.setOnApplyWindowInsetsListener(rootSheet, (v, insets) -> {
+            Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            v.setPadding(dp(14), dp(10), dp(14), baseBottomPad + nav.bottom);
+            return insets;
+        });
+
+        sheet.setContentView(rootSheet);
+        Window sw = sheet.getWindow();
+        if (sw != null) {
+            WindowCompat.setDecorFitsSystemWindows(sw, false);
+            sw.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 29) sw.setNavigationBarContrastEnforced(false);
+            WindowInsetsControllerCompat ic = WindowCompat.getInsetsController(sw, sw.getDecorView());
+            if (ic != null) ic.setAppearanceLightNavigationBars(!dark);
+        }
+        sheet.setOnShowListener(di -> {
+            View bs = sheet.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (bs != null) {
+                bs.setBackgroundColor(Color.TRANSPARENT);
+                try {
+                    BottomSheetBehavior<View> beh = BottomSheetBehavior.from(bs);
+                    beh.setState(BottomSheetBehavior.STATE_EXPANDED);
+                    beh.setSkipCollapsed(true);
+                } catch (Throwable ignored) {}
+            }
+            ViewCompat.requestApplyInsets(rootSheet);
+        });
+        sheet.show();
+    }
+
+    private void showClearDataDialog(String containerName) {
+        if (host == null || host.isFinishing()) return;
+        final String targetCont = (containerName != null && !containerName.isEmpty())
+                ? containerName : containerOrActive(null);
+        final String lbl = containerLabel(targetCont);
+        String[] opts = {
+                "🍪 清除容器「" + lbl + "」Cookie",
+                "🗑 清除网页缓存",
+                "💾 清除本地存储 (LocalStorage / IndexedDB)",
+                "🧹 全部清除（Cookie + 缓存 + 本地存储）"
+        };
+        new AlertDialog.Builder(host)
+                .setTitle("清除浏览数据")
+                .setItems(opts, (d, w) -> {
+                    switch (w) {
+                        case 0:
+                            clearData("cookies", targetCont);
+                            Toast.makeText(ctx, "已清除容器「" + lbl + "」Cookie", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 1:
+                            clearData("cache", targetCont);
+                            Toast.makeText(ctx, "已清除网页缓存", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 2:
+                            clearData("storage", targetCont);
+                            Toast.makeText(ctx, "已清除本地存储", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 3:
+                            clearData("all", targetCont);
+                            Toast.makeText(ctx, "已全部清除浏览数据", Toast.LENGTH_SHORT).show();
+                            break;
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     // ---- 执行：按钮项、action、内置功能
@@ -9178,64 +9429,241 @@ public final class FloatingApps {
                 }).show();
     }
 
+    private Set<String> openContainerNames() {
+        Set<String> open = new java.util.HashSet<>();
+        for (Tab t : tabs) {
+            if (t != null && !t.closed && t.container != null && !t.container.isEmpty()) {
+                open.add(t.container);
+            }
+        }
+        if (workerPool != null) {
+            try {
+                JSONArray rtabs = workerPool.listRemoteTabs();
+                for (int i = 0; rtabs != null && i < rtabs.length(); i++) {
+                    JSONObject o = rtabs.optJSONObject(i);
+                    if (o != null) {
+                        String c = o.optString("container", "");
+                        if (!c.isEmpty()) open.add(c);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return open;
+    }
+
     private void showContainersPanel() {
-        if (host == null) return;
+        if (host == null || host.isFinishing()) return;
         if (!ContainerManager.supported()) {
             Toast.makeText(ctx, "系统 WebView 版本太低，标签共享登录", Toast.LENGTH_SHORT).show();
             return;
         }
-        JSONArray list;
-        try { list = containers().list(); } catch (Throwable e) { list = new JSONArray(); }
-        final List<String> names = new ArrayList<>();
-        List<String> labels = new ArrayList<>();
-        for (int i = 0; list != null && i < list.length(); i++) {
-            JSONObject c = list.optJSONObject(i);
-            if (c == null) continue;
-            String n = c.optString("name");
-            int cnt = mainTabCountForContainer(n) + (workerPool != null ? workerPool.remoteTabCountForContainer(n) : 0);
-            names.add(n);
-            ContainerEnv.Profile ep = ContainerEnv.NATIVE;
-            try { ep = containers().getProfile(n); } catch (Throwable ignored) {}
-            String ps = ep.hasActiveProxy() ? ep.proxy.summary() : "直连";
-            labels.add(containerLabel(n) + (c.optBoolean("keep") && !ContainerManager.DEFAULT.equals(n) ? " 📌" : "")
-                    + "\n  " + ContainerEnv.summary(ep) + " · 🌐 " + ps + " · " + cnt + " 个标签");
-        }
-        names.add("new");
-        labels.add("＋ 新容器");
-        AlertDialog dlg = new AlertDialog.Builder(host)
-                .setTitle("🗂 容器（主进程直连 · 独立代理进程池）")
-                .setItems(labels.toArray(new String[0]), (d, w) -> {
-                    String cname = names.get(w);
-                    if (!"new".equals(cname) && !ContainerManager.DEFAULT.equals(cname)) {
-                        try {
-                            if (containers().getProfile(cname).hasActiveProxy()) {
-                                showContainerActionsMenu(cname);
-                                return;
-                            }
-                        } catch (Throwable ignored) {}
+        hideIme();
+        final ThemeManager.ThemePalette p = ThemeManager.getEffectivePalette(host);
+        LinearLayout rootCol = new LinearLayout(host);
+        rootCol.setOrientation(LinearLayout.VERTICAL);
+        rootCol.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        LinearLayout head = new LinearLayout(host);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleTv = panelText("🗂 容器管理", 16f, p.text, true);
+        head.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView subHead = panelText("长按管理代理/固定", 11f, p.textDim, false);
+        head.addView(subHead);
+        rootCol.addView(head);
+
+        ScrollView sv = new ScrollView(host);
+        LinearLayout listBox = new LinearLayout(host);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(listBox);
+        DisplayMetrics dm = host.getResources().getDisplayMetrics();
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (dm.heightPixels * 0.56f));
+        svLp.topMargin = dp(10);
+        svLp.bottomMargin = dp(10);
+        rootCol.addView(sv, svLp);
+
+        LinearLayout footer = new LinearLayout(host);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView pruneBtn = panelButton("清理空容器", p, null);
+        final TextView newBtn = panelButton("＋ 新容器", p, null);
+        final TextView closeBtn = panelButton("关闭", p, null);
+
+        LinearLayout.LayoutParams flp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
+        flp1.rightMargin = dp(6);
+        LinearLayout.LayoutParams flp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        flp2.rightMargin = dp(6);
+        LinearLayout.LayoutParams flp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        footer.addView(pruneBtn, flp1);
+        footer.addView(newBtn, flp2);
+        footer.addView(closeBtn, flp3);
+        rootCol.addView(footer);
+
+        FrameLayout cardWrap = new FrameLayout(host);
+        cardWrap.setBackground(ThemeManager.createCardDrawable(host, p, 16f));
+        cardWrap.addView(rootCol);
+        final AlertDialog dlg = new AlertDialog.Builder(host).setView(cardWrap).create();
+
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            if (host == null || host.isFinishing()) return;
+            listBox.removeAllViews();
+            final Set<String> openNames = openContainerNames();
+            JSONArray rawList;
+            try { rawList = containers().list(); } catch (Throwable e) { rawList = new JSONArray(); }
+
+            final class Entry {
+                String name;
+                String label;
+                boolean keep;
+                boolean hasProxy;
+                boolean customLabel;
+                int tabCount;
+                int rank;
+                String envSummary;
+                String proxySummary;
+            }
+            List<Entry> entries = new ArrayList<>();
+            int prunableCount = 0;
+            for (int i = 0; rawList != null && i < rawList.length(); i++) {
+                JSONObject c = rawList.optJSONObject(i);
+                if (c == null) continue;
+                String n = c.optString("name", "");
+                if (n.isEmpty()) continue;
+                Entry e = new Entry();
+                e.name = n;
+                e.label = containerLabel(n);
+                e.keep = ContainerManager.DEFAULT.equals(n) || c.optBoolean("keep", false);
+                e.customLabel = ContainerManager.isCustomLabel(c.optString("label", ""));
+                e.tabCount = mainTabCountForContainer(n) + (workerPool != null ? workerPool.remoteTabCountForContainer(n) : 0);
+                ContainerEnv.Profile ep = ContainerEnv.NATIVE;
+                try { ep = containers().getProfile(n); } catch (Throwable ignored) {}
+                e.hasProxy = ep.hasActiveProxy();
+                e.envSummary = ContainerEnv.summary(ep);
+                e.proxySummary = e.hasProxy ? ep.proxy.summary() : "直连";
+                if (e.tabCount > 0) e.rank = 0;
+                else if (e.keep) e.rank = 1;
+                else if (e.hasProxy) e.rank = 2;
+                else if (e.customLabel) e.rank = 3;
+                else e.rank = 4;
+
+                JSONObject metaObj = null;
+                try { metaObj = containers().meta(n); } catch (Throwable ignored) {}
+                if (!containers().isProtectedContainer(n, metaObj, openNames)) {
+                    prunableCount++;
+                }
+                entries.add(e);
+            }
+            Collections.sort(entries, (a, b) -> {
+                if (a.rank != b.rank) return Integer.compare(a.rank, b.rank);
+                if (a.rank == 0 && a.tabCount != b.tabCount) return Integer.compare(b.tabCount, a.tabCount);
+                if (ContainerManager.DEFAULT.equals(a.name) && !ContainerManager.DEFAULT.equals(b.name)) return -1;
+                if (!ContainerManager.DEFAULT.equals(a.name) && ContainerManager.DEFAULT.equals(b.name)) return 1;
+                return a.name.compareTo(b.name);
+            });
+
+            titleTv.setText("🗂 容器管理（" + entries.size() + "）");
+            pruneBtn.setText("清理空容器 (" + prunableCount + ")");
+            pruneBtn.setEnabled(prunableCount > 0);
+            pruneBtn.setAlpha(prunableCount > 0 ? 1f : 0.45f);
+
+            final int cardItemBg = cDark ? 0xFF1E2636 : 0xFFF3F5F9;
+            final int activeCardBg = cDark ? 0xFF1E3A8A : 0xFFEFF6FF;
+            final int activeCardStroke = cDark ? 0xFF3B82F6 : 0xFF93C5FD;
+            final int badgeActiveBg = cDark ? 0xFF2563EB : 0xFF1D4ED8;
+            final int badgeIdleBg = cDark ? 0xFF2B3548 : 0xFFE2E8F0;
+            final int badgeIdleFg = cDark ? 0xFF94A3B8 : 0xFF475569;
+
+            for (int i = 0; i < entries.size(); i++) {
+                final Entry e = entries.get(i);
+                LinearLayout item = new LinearLayout(host);
+                item.setOrientation(LinearLayout.VERTICAL);
+                item.setPadding(dp(12), dp(10), dp(12), dp(10));
+                GradientDrawable ib = new GradientDrawable();
+                ib.setCornerRadius(dp(12));
+                ib.setColor(e.tabCount > 0 ? activeCardBg : cardItemBg);
+                if (e.tabCount > 0) ib.setStroke(Math.max(1, dp(1)), activeCardStroke);
+                item.setBackground(ib);
+
+                LinearLayout topRow = new LinearLayout(host);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                String nameStr = e.label + (e.keep && !ContainerManager.DEFAULT.equals(e.name) ? " 📌" : "");
+                TextView nameTv = new TextView(host);
+                nameTv.setText(nameStr);
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                nameTv.setTypeface(ThemeManager.MEDIUM_TYPEFACE);
+                nameTv.setTextColor(p.text);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                topRow.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView badge = new TextView(host);
+                badge.setText(e.tabCount + " 个标签");
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+                GradientDrawable bgd = new GradientDrawable();
+                bgd.setCornerRadius(dp(10));
+                bgd.setColor(e.tabCount > 0 ? badgeActiveBg : badgeIdleBg);
+                badge.setBackground(bgd);
+                badge.setTextColor(e.tabCount > 0 ? Color.WHITE : badgeIdleFg);
+                topRow.addView(badge);
+                item.addView(topRow);
+
+                TextView detailTv = new TextView(host);
+                String isoTag = (ContainerManager.DEFAULT.equals(e.name) ? "共享直连" : e.envSummary)
+                        + " · 🌐 " + e.proxySummary
+                        + (!ContainerManager.DEFAULT.equals(e.name) ? " · " + e.name : "");
+                detailTv.setText(isoTag);
+                detailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                detailTv.setTextColor(e.hasProxy ? p.accent : p.textDim);
+                detailTv.setSingleLine(true);
+                detailTv.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.topMargin = dp(4);
+                item.addView(detailTv, dlp);
+
+                item.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    if (!ContainerManager.DEFAULT.equals(e.name) && e.hasProxy) {
+                        showContainerActionsMenu(e.name);
+                        return;
                     }
-                    newUserTabIn(cname);
-                })
-                .setNegativeButton("关闭", null)
-                .create();
-        dlg.setOnShowListener(di -> {
-            android.widget.ListView lv = dlg.getListView();
-            if (lv != null) {
-                lv.setOnItemLongClickListener((parent, view, pos, id) -> {
-                    if (pos < 0 || pos >= names.size()) return false;
-                    String cname = names.get(pos);
-                    if ("new".equals(cname)) return false;
-                    if (ContainerManager.DEFAULT.equals(cname)) {
+                    newUserTabIn(e.name);
+                });
+                item.setOnLongClickListener(v -> {
+                    if (ContainerManager.DEFAULT.equals(e.name)) {
                         Toast.makeText(ctx, "Default 共享容器始终为直连，禁止配置代理或环境", Toast.LENGTH_SHORT).show();
                         return true;
                     }
                     dlg.dismiss();
-                    showContainerActionsMenu(cname);
+                    showContainerActionsMenu(e.name);
                     return true;
                 });
+
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) ilp.topMargin = dp(7);
+                listBox.addView(item, ilp);
             }
+        };
+
+        pruneBtn.setOnClickListener(v -> {
+            int cleaned = containers().pruneEmptyContainers(openContainerNames());
+            Toast.makeText(ctx, cleaned > 0 ? ("已清理 " + cleaned + " 个空容器") : "没有可清理的空容器", Toast.LENGTH_SHORT).show();
+            rebuild[0].run();
         });
+        newBtn.setOnClickListener(v -> {
+            dlg.dismiss();
+            newUserTabIn("new");
+        });
+        closeBtn.setOnClickListener(v -> dlg.dismiss());
+
+        rebuild[0].run();
+        Window w = dlg.getWindow();
+        if (w != null) w.setBackgroundDrawableResource(android.R.color.transparent);
         dlg.show();
+        if (w != null) w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     private void showContainerActionsMenu(String containerName) {
@@ -10302,6 +10730,843 @@ public final class FloatingApps {
             if (t.web != null && WebPinchZoom.isLocal(t.url)) ThemeManager.syncThemeToWebView(t.web, ctx);
         }
         if (isLauncher(currentUrl())) goHome();
+    }
+
+    // ---- 长按 π 药丸：原生「Pi 浏览器接管聊天窗」（默认模型 4h，后台流式运行不中断）
+
+    private static final String[][] TAKEOVER_MODELS = {
+            {"4h", "Magpie2", "group/gemini-4-hydrogen", "Gemini 4 Hydrogen"},
+            {"4a", "Magpie2", "group/gemini-4-argon", "Gemini 4 Argon"},
+            {"3.8", "Magpie2", "group/gemini-3.8-flash", "Gemini 3.8 Flash"}
+    };
+
+    private static final class TakeoverMsg {
+        final boolean isUser;
+        String text;
+        String toolStatus = "";
+        boolean streaming;
+
+        TakeoverMsg(boolean isUser, String text) {
+            this.isUser = isUser;
+            this.text = text == null ? "" : text;
+        }
+    }
+
+    private final List<TakeoverMsg> piTakeoverMessages = new ArrayList<>();
+    private volatile String piTakeoverSessionId = null;
+    private volatile String piTakeoverLastCtxKey = null;
+    private volatile String piTakeoverAppliedModelKey = null;
+    private volatile boolean piTakeoverRunning = false;
+    private volatile boolean piTakeoverCancelled = false;
+    private volatile HttpURLConnection piTakeoverSseConn = null;
+    private volatile Runnable piTakeoverUiUpdater = null;
+    private boolean piTakeoverNotifyPending = false;
+
+    private int getTakeoverModelIdx() {
+        int idx = prefs().getInt("pi_takeover_model_idx", 0);
+        return (idx >= 0 && idx < TAKEOVER_MODELS.length) ? idx : 0;
+    }
+
+    private String[] currentTakeoverContext() {
+        String tabId = "user";
+        String container = ContainerManager.DEFAULT;
+        String title = "";
+        String url = currentUrl();
+        if (activeRemoteTabId != null) {
+            tabId = activeRemoteTabId;
+            JSONObject m = activeRemoteMeta();
+            if (m != null) {
+                title = m.optString("title", "");
+                container = m.optString("container", "");
+            }
+            if (container.isEmpty() && workerPool != null) {
+                ProxyWorkerPool.WorkerSlot slot = workerPool.slotForTab(tabId);
+                if (slot != null && slot.boundContainerId != null && !slot.boundContainerId.isEmpty()) {
+                    container = slot.boundContainerId;
+                }
+            }
+            if (container.isEmpty()) container = ContainerManager.DEFAULT;
+        } else if (active != null) {
+            tabId = active.id != null ? active.id : "user";
+            container = active.container != null ? active.container : ContainerManager.DEFAULT;
+            title = active.title != null ? active.title : "";
+        }
+        return new String[]{tabId, container, title, url == null ? "" : url};
+    }
+
+    private void notifyTakeoverUi(boolean immediate) {
+        if (immediate) {
+            piTakeoverNotifyPending = false;
+            MAIN.post(() -> {
+                Runnable u = piTakeoverUiUpdater;
+                if (u != null) u.run();
+            });
+            return;
+        }
+        if (piTakeoverNotifyPending) return;
+        piTakeoverNotifyPending = true;
+        MAIN.postDelayed(() -> {
+            piTakeoverNotifyPending = false;
+            Runnable u = piTakeoverUiUpdater;
+            if (u != null) u.run();
+        }, 55L);
+    }
+
+    private void abortPiTakeover() {
+        piTakeoverCancelled = true;
+        final String sid = piTakeoverSessionId;
+        final int port = com.xm486.pimet.pet.PetRegistry.getPiWebPort(ctx);
+        final HttpURLConnection sse = piTakeoverSseConn;
+        piTakeoverSseConn = null;
+        new Thread(() -> {
+            if (sid != null && !sid.isEmpty() && port > 0) {
+                HttpURLConnection a = null;
+                try {
+                    a = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/agent/" + sid).openConnection();
+                    a.setRequestMethod("POST");
+                    a.setDoOutput(true);
+                    a.setConnectTimeout(2000);
+                    a.setReadTimeout(3000);
+                    a.setRequestProperty("Content-Type", "application/json");
+                    a.getOutputStream().write("{\"type\":\"abort\"}".getBytes(StandardCharsets.UTF_8));
+                    a.getResponseCode();
+                } catch (Throwable ignored) {
+                } finally {
+                    if (a != null) try { a.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+            if (sse != null) {
+                try { sse.disconnect(); } catch (Throwable ignored) {}
+            }
+        }, "pimet-takeover-abort").start();
+
+        synchronized (piTakeoverMessages) {
+            if (!piTakeoverMessages.isEmpty()) {
+                TakeoverMsg last = piTakeoverMessages.get(piTakeoverMessages.size() - 1);
+                if (!last.isUser && last.streaming) {
+                    last.streaming = false;
+                    last.toolStatus = "";
+                    last.text = last.text.isEmpty() ? "⏹ 已停止" : (last.text + "\n\n⏹ 已停止");
+                }
+            }
+        }
+        piTakeoverRunning = false;
+        notifyTakeoverUi(true);
+    }
+
+    private void switchTakeoverModelAsync(final int idx) {
+        prefs().edit().putInt("pi_takeover_model_idx", idx).apply();
+        final String sid = piTakeoverSessionId;
+        if (sid == null || sid.isEmpty()) return;
+        final String[] m = TAKEOVER_MODELS[idx];
+        final int port = com.xm486.pimet.pet.PetRegistry.getPiWebPort(ctx);
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/agent/" + sid).openConnection();
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setConnectTimeout(3000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("Content-Type", "application/json");
+                JSONObject req = new JSONObject()
+                        .put("type", "set_model")
+                        .put("provider", m[1])
+                        .put("modelId", m[2]);
+                c.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
+                int code = c.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    piTakeoverAppliedModelKey = m[1] + "|" + m[2];
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+        }, "pimet-takeover-model").start();
+    }
+
+    private static String readHttpText(InputStream in) {
+        if (in == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String createTakeoverSession(int port, String provider, String modelId) throws Exception {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/agent/new").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("Content-Type", "application/json");
+            JSONObject req = new JSONObject()
+                    .put("cwd", "/root")
+                    .put("provider", provider)
+                    .put("modelId", modelId)
+                    .put("type", "ensure_session");
+            c.getOutputStream().write(req.toString().getBytes(StandardCharsets.UTF_8));
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String err = readHttpText(c.getErrorStream());
+                throw new IllegalStateException("HTTP " + code + (err.isEmpty() ? "" : " " + err));
+            }
+            JSONObject resp = new JSONObject(readHttpText(c.getInputStream()));
+            String sid = resp.optString("sessionId", "");
+            if (sid.isEmpty()) throw new IllegalStateException("未返回 sessionId");
+            return sid;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private int postAgentCommand(int port, String sid, JSONObject payload) throws Exception {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/agent/" + sid).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(12000);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.getOutputStream().write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            int code = c.getResponseCode();
+            if (code >= 200 && code < 300) {
+                readHttpText(c.getInputStream());
+            } else {
+                readHttpText(c.getErrorStream());
+            }
+            return code;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void sendPiTakeoverMessage(String rawText) {
+        String userText = rawText == null ? "" : rawText.trim();
+        if (userText.isEmpty()) return;
+        if (piTakeoverRunning) {
+            Toast.makeText(ctx, "Pi 正在回复中，可点红色停止按钮打断", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final String[] bctx = currentTakeoverContext();
+        final String tabId = bctx[0];
+        final String cont = bctx[1];
+        final String title = bctx[2];
+        final String url = bctx[3];
+        final String ctxKey = tabId + "|" + cont + "|" + url;
+        final boolean injectCtx = piTakeoverLastCtxKey == null || !piTakeoverLastCtxKey.equals(ctxKey);
+        if (injectCtx) piTakeoverLastCtxKey = ctxKey;
+
+        final String promptText;
+        if (injectCtx) {
+            String safeTitle = title.replace('\n', ' ').trim();
+            if (safeTitle.isEmpty()) safeTitle = "(无标题)";
+            String safeUrl = url.isEmpty() ? "about:blank" : url;
+            promptText = "[浏览器实时接管上下文] 当前用户正在 Pi 浏览器查看：tab=" + tabId
+                    + ", container=" + cont
+                    + ", title=" + safeTitle
+                    + ", url=" + safeUrl
+                    + "。请直接使用 browser 工具（传 tab=\"" + tabId + "\" 或 tab=\"user\"）协助/接管当前页面，无需切换走用户标签。用户指令：\n"
+                    + userText;
+        } else {
+            promptText = userText;
+        }
+
+        final TakeoverMsg assistantMsg = new TakeoverMsg(false, "");
+        assistantMsg.streaming = true;
+        assistantMsg.toolStatus = "⏳ 正在连接 Pi…";
+        synchronized (piTakeoverMessages) {
+            piTakeoverMessages.add(new TakeoverMsg(true, userText));
+            piTakeoverMessages.add(assistantMsg);
+        }
+        piTakeoverRunning = true;
+        piTakeoverCancelled = false;
+        notifyTakeoverUi(true);
+
+        final int modelIdx = getTakeoverModelIdx();
+        final String[] model = TAKEOVER_MODELS[modelIdx];
+        final String provider = model[1];
+        final String modelId = model[2];
+        final String targetModelKey = provider + "|" + modelId;
+
+        new Thread(() -> {
+            final int port = com.xm486.pimet.pet.PetRegistry.getPiWebPort(ctx);
+            HttpURLConnection sseConn = null;
+            try {
+                String sid = piTakeoverSessionId;
+                boolean createdNow = false;
+                if (sid == null || sid.isEmpty()) {
+                    sid = createTakeoverSession(port, provider, modelId);
+                    piTakeoverSessionId = sid;
+                    piTakeoverAppliedModelKey = null;
+                    createdNow = true;
+                }
+                if (createdNow || !targetModelKey.equals(piTakeoverAppliedModelKey)) {
+                    int mCode = postAgentCommand(port, sid, new JSONObject()
+                            .put("type", "set_model")
+                            .put("provider", provider)
+                            .put("modelId", modelId));
+                    if (mCode == 404) {
+                        sid = createTakeoverSession(port, provider, modelId);
+                        piTakeoverSessionId = sid;
+                        postAgentCommand(port, sid, new JSONObject()
+                                .put("type", "set_model")
+                                .put("provider", provider)
+                                .put("modelId", modelId));
+                    }
+                    piTakeoverAppliedModelKey = targetModelKey;
+                }
+
+                // 先建 SSE 订阅并等待 connected，再发 prompt，避免丢失首段流式输出
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    if (piTakeoverCancelled) break;
+                    final String activeSid = sid;
+                    final CountDownLatch connectedLatch = new CountDownLatch(1);
+                    final AtomicInteger sseHttpCode = new AtomicInteger(0);
+                    final HttpURLConnection conn = (HttpURLConnection) new URL(
+                            "http://127.0.0.1:" + port + "/api/agent/" + activeSid + "/events").openConnection();
+                    conn.setRequestProperty("Accept", "text/event-stream");
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(180000);
+                    sseConn = conn;
+                    piTakeoverSseConn = conn;
+
+                    final AtomicBoolean sawMsgStart = new AtomicBoolean(false);
+                    Thread readerThread = new Thread(() -> {
+                        try {
+                            int code = conn.getResponseCode();
+                            sseHttpCode.set(code);
+                            if (code != 200) {
+                                connectedLatch.countDown();
+                                return;
+                            }
+                            try (BufferedReader br = new BufferedReader(
+                                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                                String line;
+                                while (!piTakeoverCancelled && (line = br.readLine()) != null) {
+                                    if (!line.startsWith("data:")) continue;
+                                    String data = line.substring(5).trim();
+                                    if (data.isEmpty()) continue;
+                                    JSONObject evt;
+                                    try { evt = new JSONObject(data); } catch (Throwable ignored) { continue; }
+                                    String type = evt.optString("type", "");
+                                    if ("connected".equals(type)) {
+                                        connectedLatch.countDown();
+                                    } else if ("message_start".equals(type)) {
+                                        if (sawMsgStart.getAndSet(true)) {
+                                            synchronized (piTakeoverMessages) {
+                                                if (!assistantMsg.text.isEmpty() && !assistantMsg.text.endsWith("\n")) {
+                                                    assistantMsg.text += "\n\n";
+                                                }
+                                            }
+                                            notifyTakeoverUi(false);
+                                        }
+                                    } else if ("message_update".equals(type)) {
+                                        JSONObject aEvt = evt.optJSONObject("assistantMessageEvent");
+                                        if (aEvt != null) {
+                                            String aType = aEvt.optString("type", "");
+                                            if ("text_delta".equals(aType)) {
+                                                String delta = aEvt.optString("delta", "");
+                                                if (!delta.isEmpty()) {
+                                                    synchronized (piTakeoverMessages) {
+                                                        assistantMsg.text += delta;
+                                                        if (assistantMsg.toolStatus.startsWith("⏳") || assistantMsg.toolStatus.startsWith("💭")) {
+                                                            assistantMsg.toolStatus = "";
+                                                        }
+                                                    }
+                                                    notifyTakeoverUi(false);
+                                                }
+                                            } else if ("thinking_delta".equals(aType)) {
+                                                synchronized (piTakeoverMessages) {
+                                                    if (assistantMsg.toolStatus.isEmpty() || assistantMsg.toolStatus.startsWith("⏳")) {
+                                                        assistantMsg.toolStatus = "💭 正在思考…";
+                                                    }
+                                                }
+                                                notifyTakeoverUi(false);
+                                            }
+                                        }
+                                    } else if ("tool_execution_start".equals(type) || "tool_execution_update".equals(type)) {
+                                        String toolName = evt.optString("toolName", "工具");
+                                        synchronized (piTakeoverMessages) {
+                                            assistantMsg.toolStatus = "🔧 正在执行 " + toolName + "…";
+                                        }
+                                        notifyTakeoverUi(true);
+                                    } else if ("tool_execution_end".equals(type)) {
+                                        String toolName = evt.optString("toolName", "工具");
+                                        synchronized (piTakeoverMessages) {
+                                            assistantMsg.toolStatus = "✅ " + toolName + " 完成";
+                                        }
+                                        notifyTakeoverUi(true);
+                                    } else if ("agent_end".equals(type) || "session_ended".equals(type) || "session_shutdown".equals(type)) {
+                                        break;
+                                    } else if ("startup_error".equals(type) || "error".equals(type)) {
+                                        String errMsg = evt.optString("errorMessage", evt.optString("error", "Pi 执行异常"));
+                                        synchronized (piTakeoverMessages) {
+                                            if (!assistantMsg.text.isEmpty()) assistantMsg.text += "\n\n";
+                                            assistantMsg.text += "⚠️ " + errMsg;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        } catch (Throwable t) {
+                            connectedLatch.countDown();
+                            if (!piTakeoverCancelled) {
+                                synchronized (piTakeoverMessages) {
+                                    if (assistantMsg.text.isEmpty()) {
+                                        assistantMsg.text = "连接中断: " + t.getMessage();
+                                    }
+                                }
+                            }
+                        }
+                    }, "pimet-takeover-sse");
+                    readerThread.start();
+
+                    connectedLatch.await(2000L, TimeUnit.MILLISECONDS);
+                    if (sseHttpCode.get() == 404 && attempt == 0) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                        sid = createTakeoverSession(port, provider, modelId);
+                        piTakeoverSessionId = sid;
+                        postAgentCommand(port, sid, new JSONObject()
+                                .put("type", "set_model")
+                                .put("provider", provider)
+                                .put("modelId", modelId));
+                        piTakeoverAppliedModelKey = targetModelKey;
+                        continue;
+                    }
+
+                    int pCode = postAgentCommand(port, activeSid, new JSONObject()
+                            .put("type", "prompt")
+                            .put("message", promptText));
+                    if (pCode == 404 && attempt == 0) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                        sid = createTakeoverSession(port, provider, modelId);
+                        piTakeoverSessionId = sid;
+                        piTakeoverAppliedModelKey = targetModelKey;
+                        continue;
+                    }
+                    if (pCode < 200 || pCode >= 300) {
+                        synchronized (piTakeoverMessages) {
+                            assistantMsg.text = "发送失败 HTTP " + pCode;
+                        }
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                        break;
+                    }
+                    readerThread.join(185000L);
+                    break;
+                }
+            } catch (Throwable t) {
+                if (!piTakeoverCancelled) {
+                    synchronized (piTakeoverMessages) {
+                        if (assistantMsg.text.isEmpty()) {
+                            assistantMsg.text = "⚠️ Pi-Web 连接失败：" + t.getMessage();
+                        }
+                    }
+                }
+            } finally {
+                if (sseConn != null) {
+                    try { sseConn.disconnect(); } catch (Throwable ignored) {}
+                }
+                if (piTakeoverSseConn == sseConn) piTakeoverSseConn = null;
+                synchronized (piTakeoverMessages) {
+                    assistantMsg.streaming = false;
+                    if (!assistantMsg.toolStatus.startsWith("🔧")) assistantMsg.toolStatus = "";
+                    if (assistantMsg.text.trim().isEmpty() && !piTakeoverCancelled) {
+                        assistantMsg.text = "（已完成）";
+                    }
+                }
+                piTakeoverRunning = false;
+                notifyTakeoverUi(true);
+            }
+        }, "pimet-takeover-worker").start();
+    }
+
+    private void showPiTakeoverChatSheet() {
+        if (host == null || host.isFinishing()) return;
+        hideIme();
+
+        final BottomSheetDialog sheet = new BottomSheetDialog(host);
+        final boolean dark = cDark;
+        final int sheetBg = dark ? 0xFF141923 : 0xFFFFFFFF;
+        final int cardBg = dark ? 0xFF1E2636 : 0xFFF3F5F9;
+        final int textFg = dark ? 0xFFE2E8F0 : 0xFF1E293B;
+        final int subFg = dark ? 0xFF94A3B8 : 0xFF64748B;
+        final int accentBg = 0xFF1D4ED8;
+        final int assistantBubbleBg = dark ? 0xFF1E293B : 0xFFF1F5F9;
+        final int borderClr = dark ? 0xFF2E3748 : 0xFFDCE3EC;
+        final int handleClr = dark ? 0xFF334155 : 0xFFCBD5E1;
+
+        DisplayMetrics dm = host.getResources().getDisplayMetrics();
+        int maxSheetH = (int) (dm.heightPixels * 0.80f);
+
+        LinearLayout rootSheet = new LinearLayout(host);
+        rootSheet.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable sbg = new GradientDrawable();
+        sbg.setColor(sheetBg);
+        sbg.setCornerRadii(new float[]{dp(22), dp(22), dp(22), dp(22), 0, 0, 0, 0});
+        rootSheet.setBackground(sbg);
+
+        View handle = new View(host);
+        GradientDrawable hbg = new GradientDrawable();
+        hbg.setColor(handleClr);
+        hbg.setCornerRadius(dp(2));
+        handle.setBackground(hbg);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(36), dp(4));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        hlp.topMargin = dp(10);
+        hlp.bottomMargin = dp(8);
+        rootSheet.addView(handle, hlp);
+
+        // Header bar: 标题 + 模型芯片 + 新会话/工作台/收起
+        LinearLayout header = new LinearLayout(host);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(14), dp(2), dp(14), dp(8));
+
+        TextView titleTv = new TextView(host);
+        titleTv.setText("π Pi 接管");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        titleTv.setTypeface(ThemeManager.MEDIUM_TYPEFACE);
+        titleTv.setTextColor(textFg);
+        header.addView(titleTv);
+
+        final TextView modelChip = new TextView(host);
+        modelChip.setText(TAKEOVER_MODELS[getTakeoverModelIdx()][0] + " ▾");
+        modelChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        modelChip.setTypeface(ThemeManager.MEDIUM_TYPEFACE);
+        modelChip.setTextColor(dark ? 0xFF93C5FD : 0xFF1D4ED8);
+        modelChip.setPadding(dp(10), dp(4), dp(10), dp(4));
+        GradientDrawable mcBg = new GradientDrawable();
+        mcBg.setCornerRadius(dp(12));
+        mcBg.setColor(dark ? 0xFF1E3A8A : 0xFFDBEAFE);
+        mcBg.setStroke(Math.max(1, dp(1)), dark ? 0xFF3B82F6 : 0xFF93C5FD);
+        modelChip.setBackground(mcBg);
+        LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mcLp.leftMargin = dp(8);
+        header.addView(modelChip, mcLp);
+
+        header.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView newSessBtn = new TextView(host);
+        newSessBtn.setText("新会话");
+        newSessBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        newSessBtn.setTextColor(textFg);
+        newSessBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
+        GradientDrawable nbBg = new GradientDrawable();
+        nbBg.setCornerRadius(dp(10));
+        nbBg.setColor(cardBg);
+        newSessBtn.setBackground(nbBg);
+        header.addView(newSessBtn);
+
+        TextView wbBtn = new TextView(host);
+        wbBtn.setText("工作台");
+        wbBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        wbBtn.setTextColor(textFg);
+        wbBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
+        wbBtn.setBackground(nbBg);
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wbLp.leftMargin = dp(6);
+        header.addView(wbBtn, wbLp);
+
+        TextView collapseBtn = new TextView(host);
+        collapseBtn.setText("收起");
+        collapseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        collapseBtn.setTextColor(subFg);
+        collapseBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
+        collapseBtn.setBackground(nbBg);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cbLp.leftMargin = dp(6);
+        header.addView(collapseBtn, cbLp);
+
+        rootSheet.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Context card
+        String[] bctx = currentTakeoverContext();
+        LinearLayout ctxCard = new LinearLayout(host);
+        ctxCard.setOrientation(LinearLayout.HORIZONTAL);
+        ctxCard.setGravity(Gravity.CENTER_VERTICAL);
+        ctxCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable ccBg = new GradientDrawable();
+        ccBg.setCornerRadius(dp(12));
+        ccBg.setColor(cardBg);
+        ccBg.setStroke(Math.max(1, dp(1)), borderClr);
+        ctxCard.setBackground(ccBg);
+
+        TextView tabBadge = new TextView(host);
+        tabBadge.setText(bctx[0] + " · " + containerLabel(bctx[1]));
+        tabBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tabBadge.setTextColor(Color.WHITE);
+        tabBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        GradientDrawable tbBg = new GradientDrawable();
+        tbBg.setCornerRadius(dp(8));
+        tbBg.setColor(accentBg);
+        tabBadge.setBackground(tbBg);
+        ctxCard.addView(tabBadge);
+
+        LinearLayout ctxTextCol = new LinearLayout(host);
+        ctxTextCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ctcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ctcLp.leftMargin = dp(8);
+        TextView ctxTitle = new TextView(host);
+        ctxTitle.setText(bctx[2].isEmpty() ? "(当前页面)" : bctx[2]);
+        ctxTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ctxTitle.setTypeface(ThemeManager.MEDIUM_TYPEFACE);
+        ctxTitle.setTextColor(textFg);
+        ctxTitle.setSingleLine(true);
+        ctxTitle.setEllipsize(TextUtils.TruncateAt.END);
+        ctxTextCol.addView(ctxTitle);
+        TextView ctxUrl = new TextView(host);
+        ctxUrl.setText(bctx[3].isEmpty() ? "about:blank" : bctx[3]);
+        ctxUrl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        ctxUrl.setTextColor(subFg);
+        ctxUrl.setSingleLine(true);
+        ctxUrl.setEllipsize(TextUtils.TruncateAt.END);
+        ctxTextCol.addView(ctxUrl);
+        ctxCard.addView(ctxTextCol, ctcLp);
+
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ccLp.setMargins(dp(14), 0, dp(14), dp(8));
+        rootSheet.addView(ctxCard, ccLp);
+
+        // Message ScrollView
+        final ScrollView msgScroll = new ScrollView(host);
+        msgScroll.setFillViewport(true);
+        final LinearLayout msgList = new LinearLayout(host);
+        msgList.setOrientation(LinearLayout.VERTICAL);
+        msgList.setPadding(dp(14), dp(4), dp(14), dp(8));
+        msgScroll.addView(msgList);
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (maxSheetH * 0.48f));
+        rootSheet.addView(msgScroll, msLp);
+
+        // Quick command chips
+        android.widget.HorizontalScrollView chipScroll = new android.widget.HorizontalScrollView(host);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setPadding(dp(14), dp(4), dp(14), dp(6));
+        LinearLayout chipRow = new LinearLayout(host);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] quickCmds = {
+                {"接管操作", "FILL", "请接管当前页面，帮我"},
+                {"总结本页", "SEND", "请直接读取当前页面内容，给我清晰简洁的要点总结。"},
+                {"翻译解释", "SEND", "请把当前页面的主要内容翻译并解释成通俗中文。"},
+                {"提取信息", "SEND", "请提取当前页面中的关键信息、链接、数据或表单字段。"}
+        };
+        final EditText inputEt = new EditText(host);
+        for (int i = 0; i < quickCmds.length; i++) {
+            final String[] qc = quickCmds[i];
+            TextView qtv = new TextView(host);
+            qtv.setText(qc[0]);
+            qtv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            qtv.setTextColor(textFg);
+            qtv.setPadding(dp(11), dp(6), dp(11), dp(6));
+            GradientDrawable qbg = new GradientDrawable();
+            qbg.setCornerRadius(dp(14));
+            qbg.setColor(cardBg);
+            qbg.setStroke(Math.max(1, dp(1)), borderClr);
+            qtv.setBackground(qbg);
+            qtv.setOnClickListener(v -> {
+                if ("FILL".equals(qc[1])) {
+                    inputEt.setText(qc[2]);
+                    inputEt.setSelection(inputEt.getText().length());
+                    inputEt.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) host.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(inputEt, 0);
+                } else {
+                    sendPiTakeoverMessage(qc[2]);
+                }
+            });
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) qlp.leftMargin = dp(6);
+            chipRow.addView(qtv, qlp);
+        }
+        chipScroll.addView(chipRow);
+        rootSheet.addView(chipScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Input bar
+        LinearLayout inputBar = new LinearLayout(host);
+        inputBar.setOrientation(LinearLayout.HORIZONTAL);
+        inputBar.setGravity(Gravity.BOTTOM);
+        inputBar.setPadding(dp(14), dp(4), dp(14), dp(10));
+
+        inputEt.setHint("对 Pi 说点什么…（自动带入当前页面）");
+        inputEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        inputEt.setTextColor(textFg);
+        inputEt.setHintTextColor(subFg);
+        inputEt.setMaxLines(4);
+        inputEt.setPadding(dp(12), dp(9), dp(12), dp(9));
+        GradientDrawable etBg = new GradientDrawable();
+        etBg.setCornerRadius(dp(18));
+        etBg.setColor(cardBg);
+        etBg.setStroke(Math.max(1, dp(1)), borderClr);
+        inputEt.setBackground(etBg);
+        inputBar.addView(inputEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView sendBtn = new TextView(host);
+        sendBtn.setGravity(Gravity.CENTER);
+        sendBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sendBtn.setTypeface(ThemeManager.MEDIUM_TYPEFACE);
+        sendBtn.setTextColor(Color.WHITE);
+        sendBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.leftMargin = dp(8);
+        inputBar.addView(sendBtn, sbLp);
+        rootSheet.addView(inputBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Runnable renderUi = () -> {
+            if (host == null || host.isFinishing()) return;
+            boolean running = piTakeoverRunning;
+            sendBtn.setText(running ? "停止" : "发送");
+            GradientDrawable sBtnBg = new GradientDrawable();
+            sBtnBg.setCornerRadius(dp(18));
+            sBtnBg.setColor(running ? 0xFFDC2626 : accentBg);
+            sendBtn.setBackground(sBtnBg);
+
+            msgList.removeAllViews();
+            List<TakeoverMsg> snap;
+            synchronized (piTakeoverMessages) {
+                snap = new ArrayList<>(piTakeoverMessages);
+            }
+            if (snap.isEmpty()) {
+                TextView emptyTv = new TextView(host);
+                emptyTv.setText("长按 π 即可原地呼叫 Pi 接管当前网页。\n收起弹窗后 Pi 仍会在后台继续执行，再次长按 π 可随时查看进度。");
+                emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                emptyTv.setTextColor(subFg);
+                emptyTv.setGravity(Gravity.CENTER);
+                emptyTv.setPadding(dp(12), dp(24), dp(12), dp(24));
+                msgList.addView(emptyTv);
+            } else {
+                int maxBubbleW = (int) (dm.widthPixels * 0.78f);
+                for (int i = 0; i < snap.size(); i++) {
+                    TakeoverMsg m = snap.get(i);
+                    LinearLayout row = new LinearLayout(host);
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setGravity(m.isUser ? Gravity.END : Gravity.START);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) rlp.topMargin = dp(8);
+
+                    if (!m.isUser && m.toolStatus != null && !m.toolStatus.isEmpty()) {
+                        TextView stTv = new TextView(host);
+                        stTv.setText(m.toolStatus);
+                        stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        stTv.setTextColor(dark ? 0xFF93C5FD : 0xFF1D4ED8);
+                        stTv.setPadding(dp(4), 0, dp(4), dp(3));
+                        row.addView(stTv);
+                    }
+
+                    TextView bubble = new TextView(host);
+                    bubble.setText(m.text.isEmpty() && m.streaming ? "…" : m.text);
+                    bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                    bubble.setTextColor(m.isUser ? Color.WHITE : textFg);
+                    bubble.setTextIsSelectable(true);
+                    bubble.setMaxWidth(maxBubbleW);
+                    bubble.setPadding(dp(12), dp(9), dp(12), dp(9));
+                    GradientDrawable bbg = new GradientDrawable();
+                    bbg.setCornerRadius(dp(14));
+                    bbg.setColor(m.isUser ? accentBg : assistantBubbleBg);
+                    bubble.setBackground(bbg);
+                    row.addView(bubble);
+                    msgList.addView(row, rlp);
+                }
+            }
+            msgScroll.post(() -> msgScroll.fullScroll(View.FOCUS_DOWN));
+        };
+
+        piTakeoverUiUpdater = renderUi;
+        renderUi.run();
+
+        modelChip.setOnClickListener(v -> {
+            PopupMenu pm = new PopupMenu(host, modelChip);
+            for (int i = 0; i < TAKEOVER_MODELS.length; i++) {
+                pm.getMenu().add(0, i, i, TAKEOVER_MODELS[i][0] + " · " + TAKEOVER_MODELS[i][3]);
+            }
+            pm.setOnMenuItemClickListener(item -> {
+                int idx = item.getItemId();
+                if (idx >= 0 && idx < TAKEOVER_MODELS.length) {
+                    modelChip.setText(TAKEOVER_MODELS[idx][0] + " ▾");
+                    switchTakeoverModelAsync(idx);
+                    Toast.makeText(ctx, "已切换模型：" + TAKEOVER_MODELS[idx][0], Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+                return false;
+            });
+            pm.show();
+        });
+
+        newSessBtn.setOnClickListener(v -> {
+            if (piTakeoverRunning) abortPiTakeover();
+            piTakeoverSessionId = null;
+            piTakeoverLastCtxKey = null;
+            piTakeoverAppliedModelKey = null;
+            synchronized (piTakeoverMessages) {
+                piTakeoverMessages.clear();
+            }
+            renderUi.run();
+            Toast.makeText(ctx, "已开启新会话（模型 " + TAKEOVER_MODELS[getTakeoverModelIdx()][0] + "）", Toast.LENGTH_SHORT).show();
+        });
+
+        wbBtn.setOnClickListener(v -> {
+            sheet.dismiss();
+            openWorkbench();
+        });
+
+        collapseBtn.setOnClickListener(v -> sheet.dismiss());
+
+        sendBtn.setOnClickListener(v -> {
+            if (piTakeoverRunning) {
+                abortPiTakeover();
+                return;
+            }
+            String txt = inputEt.getText().toString().trim();
+            if (txt.isEmpty()) return;
+            inputEt.setText("");
+            sendPiTakeoverMessage(txt);
+        });
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootSheet, (v, insets) -> {
+            Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            int bottom = Math.max(nav.bottom, ime.bottom);
+            v.setPadding(0, 0, 0, bottom);
+            return insets;
+        });
+
+        sheet.setContentView(rootSheet);
+        Window sw = sheet.getWindow();
+        if (sw != null) {
+            WindowCompat.setDecorFitsSystemWindows(sw, false);
+            sw.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 29) sw.setNavigationBarContrastEnforced(false);
+            sw.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            WindowInsetsControllerCompat ic = WindowCompat.getInsetsController(sw, sw.getDecorView());
+            if (ic != null) ic.setAppearanceLightNavigationBars(!dark);
+        }
+        sheet.setOnShowListener(di -> {
+            View bs = sheet.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (bs != null) {
+                bs.setBackgroundColor(Color.TRANSPARENT);
+                try {
+                    BottomSheetBehavior<View> beh = BottomSheetBehavior.from(bs);
+                    beh.setState(BottomSheetBehavior.STATE_EXPANDED);
+                    beh.setSkipCollapsed(true);
+                } catch (Throwable ignored) {}
+            }
+            ViewCompat.requestApplyInsets(rootSheet);
+        });
+        sheet.setOnDismissListener(di -> {
+            if (piTakeoverUiUpdater == renderUi) {
+                piTakeoverUiUpdater = null;
+            }
+        });
+        sheet.show();
     }
 
     private void showAskPiMenu(View anchor) {
