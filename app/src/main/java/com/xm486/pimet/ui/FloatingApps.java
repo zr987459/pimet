@@ -9438,10 +9438,10 @@ public final class FloatingApps {
         }
         if (workerPool != null) {
             try {
-                JSONArray rtabs = workerPool.listRemoteTabs();
-                for (int i = 0; rtabs != null && i < rtabs.length(); i++) {
-                    JSONObject o = rtabs.optJSONObject(i);
-                    if (o != null) {
+                JSONArray ws = workerPool.workersStatusJson();
+                for (int i = 0; ws != null && i < ws.length(); i++) {
+                    JSONObject o = ws.optJSONObject(i);
+                    if (o != null && !"DEAD".equals(o.optString("state", ""))) {
                         String c = o.optString("container", "");
                         if (!c.isEmpty()) open.add(c);
                     }
